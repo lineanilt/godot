@@ -39,9 +39,750 @@
 #include "gl43_effect_helpers.h"
 #include "rasterizer_canvas_gles3.h"
 #include "rasterizer_storage_gles3.h"
+#include "shared_gl43_context.h"
 #include "servers/camera/camera_feed.h"
+#include "servers/gl43/gl43_server.h"
 #include "servers/visual/visual_server_raster.h"
 
+#if defined(WINDOWS_ENABLED)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(X11_ENABLED)
+#include <dlfcn.h>
+#endif
+
+#ifndef GL_DOUBLE
+#define GL_DOUBLE 0x140A
+#endif
+#ifndef GL_DOUBLE_VEC2
+#define GL_DOUBLE_VEC2 0x8FFC
+#endif
+#ifndef GL_DOUBLE_VEC3
+#define GL_DOUBLE_VEC3 0x8FFD
+#endif
+#ifndef GL_DOUBLE_VEC4
+#define GL_DOUBLE_VEC4 0x8FFE
+#endif
+#ifndef GL_UNSIGNED_INT_VEC2
+#define GL_UNSIGNED_INT_VEC2 0x8DC6
+#endif
+#ifndef GL_UNSIGNED_INT_VEC3
+#define GL_UNSIGNED_INT_VEC3 0x8DC7
+#endif
+#ifndef GL_UNSIGNED_INT_VEC4
+#define GL_UNSIGNED_INT_VEC4 0x8DC8
+#endif
+#ifndef GL_FLOAT_MAT2x3
+#define GL_FLOAT_MAT2x3 0x8B65
+#endif
+#ifndef GL_FLOAT_MAT2x4
+#define GL_FLOAT_MAT2x4 0x8B66
+#endif
+#ifndef GL_FLOAT_MAT3x2
+#define GL_FLOAT_MAT3x2 0x8B67
+#endif
+#ifndef GL_FLOAT_MAT3x4
+#define GL_FLOAT_MAT3x4 0x8B68
+#endif
+#ifndef GL_FLOAT_MAT4x2
+#define GL_FLOAT_MAT4x2 0x8B69
+#endif
+#ifndef GL_FLOAT_MAT4x3
+#define GL_FLOAT_MAT4x3 0x8B6A
+#endif
+#ifndef GL_DOUBLE_MAT2
+#define GL_DOUBLE_MAT2 0x8F46
+#endif
+#ifndef GL_DOUBLE_MAT3
+#define GL_DOUBLE_MAT3 0x8F47
+#endif
+#ifndef GL_DOUBLE_MAT4
+#define GL_DOUBLE_MAT4 0x8F48
+#endif
+#ifndef GL_DOUBLE_MAT2x3
+#define GL_DOUBLE_MAT2x3 0x8F49
+#endif
+#ifndef GL_DOUBLE_MAT2x4
+#define GL_DOUBLE_MAT2x4 0x8F4A
+#endif
+#ifndef GL_DOUBLE_MAT3x2
+#define GL_DOUBLE_MAT3x2 0x8F4B
+#endif
+#ifndef GL_DOUBLE_MAT3x4
+#define GL_DOUBLE_MAT3x4 0x8F4C
+#endif
+#ifndef GL_DOUBLE_MAT4x2
+#define GL_DOUBLE_MAT4x2 0x8F4D
+#endif
+#ifndef GL_DOUBLE_MAT4x3
+#define GL_DOUBLE_MAT4x3 0x8F4E
+#endif
+#ifndef GL_TEXTURE_1D
+#define GL_TEXTURE_1D 0x0DE0
+#endif
+#ifndef GL_TEXTURE_1D_ARRAY
+#define GL_TEXTURE_1D_ARRAY 0x8C18
+#endif
+#ifndef GL_TEXTURE_RECTANGLE
+#define GL_TEXTURE_RECTANGLE 0x84F5
+#endif
+#ifndef GL_TEXTURE_CUBE_MAP_ARRAY
+#define GL_TEXTURE_CUBE_MAP_ARRAY 0x9009
+#endif
+#ifndef GL_TEXTURE_2D_MULTISAMPLE
+#define GL_TEXTURE_2D_MULTISAMPLE 0x9100
+#endif
+#ifndef GL_TEXTURE_2D_MULTISAMPLE_ARRAY
+#define GL_TEXTURE_2D_MULTISAMPLE_ARRAY 0x9102
+#endif
+#ifndef GL_SAMPLER_1D
+#define GL_SAMPLER_1D 0x8B5D
+#endif
+#ifndef GL_SAMPLER_1D_SHADOW
+#define GL_SAMPLER_1D_SHADOW 0x8B61
+#endif
+#ifndef GL_SAMPLER_2D_SHADOW
+#define GL_SAMPLER_2D_SHADOW 0x8B62
+#endif
+#ifndef GL_SAMPLER_2D_RECT
+#define GL_SAMPLER_2D_RECT 0x8B63
+#endif
+#ifndef GL_SAMPLER_2D_RECT_SHADOW
+#define GL_SAMPLER_2D_RECT_SHADOW 0x8B64
+#endif
+#ifndef GL_SAMPLER_1D_ARRAY
+#define GL_SAMPLER_1D_ARRAY 0x8DC0
+#endif
+#ifndef GL_SAMPLER_1D_ARRAY_SHADOW
+#define GL_SAMPLER_1D_ARRAY_SHADOW 0x8DC3
+#endif
+#ifndef GL_SAMPLER_2D_ARRAY_SHADOW
+#define GL_SAMPLER_2D_ARRAY_SHADOW 0x8DC4
+#endif
+#ifndef GL_SAMPLER_CUBE_SHADOW
+#define GL_SAMPLER_CUBE_SHADOW 0x8DC5
+#endif
+#ifndef GL_INT_SAMPLER_1D
+#define GL_INT_SAMPLER_1D 0x8DC9
+#endif
+#ifndef GL_INT_SAMPLER_3D
+#define GL_INT_SAMPLER_3D 0x8DCB
+#endif
+#ifndef GL_INT_SAMPLER_CUBE
+#define GL_INT_SAMPLER_CUBE 0x8DCC
+#endif
+#ifndef GL_INT_SAMPLER_1D_ARRAY
+#define GL_INT_SAMPLER_1D_ARRAY 0x8DCE
+#endif
+#ifndef GL_INT_SAMPLER_2D_ARRAY
+#define GL_INT_SAMPLER_2D_ARRAY 0x8DCF
+#endif
+#ifndef GL_UNSIGNED_INT_SAMPLER_1D
+#define GL_UNSIGNED_INT_SAMPLER_1D 0x8DD1
+#endif
+#ifndef GL_UNSIGNED_INT_SAMPLER_3D
+#define GL_UNSIGNED_INT_SAMPLER_3D 0x8DD3
+#endif
+#ifndef GL_UNSIGNED_INT_SAMPLER_CUBE
+#define GL_UNSIGNED_INT_SAMPLER_CUBE 0x8DD4
+#endif
+#ifndef GL_UNSIGNED_INT_SAMPLER_1D_ARRAY
+#define GL_UNSIGNED_INT_SAMPLER_1D_ARRAY 0x8DD6
+#endif
+#ifndef GL_UNSIGNED_INT_SAMPLER_2D_ARRAY
+#define GL_UNSIGNED_INT_SAMPLER_2D_ARRAY 0x8DD7
+#endif
+#ifndef GL_SAMPLER_CUBE_MAP_ARRAY
+#define GL_SAMPLER_CUBE_MAP_ARRAY 0x900C
+#endif
+#ifndef GL_SAMPLER_CUBE_MAP_ARRAY_SHADOW
+#define GL_SAMPLER_CUBE_MAP_ARRAY_SHADOW 0x900D
+#endif
+#ifndef GL_INT_SAMPLER_CUBE_MAP_ARRAY
+#define GL_INT_SAMPLER_CUBE_MAP_ARRAY 0x900E
+#endif
+#ifndef GL_UNSIGNED_INT_SAMPLER_CUBE_MAP_ARRAY
+#define GL_UNSIGNED_INT_SAMPLER_CUBE_MAP_ARRAY 0x900F
+#endif
+#ifndef GL_SAMPLER_2D_MULTISAMPLE
+#define GL_SAMPLER_2D_MULTISAMPLE 0x9108
+#endif
+#ifndef GL_INT_SAMPLER_2D_MULTISAMPLE
+#define GL_INT_SAMPLER_2D_MULTISAMPLE 0x9109
+#endif
+#ifndef GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE
+#define GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE 0x910A
+#endif
+#ifndef GL_SAMPLER_2D_MULTISAMPLE_ARRAY
+#define GL_SAMPLER_2D_MULTISAMPLE_ARRAY 0x910B
+#endif
+#ifndef GL_INT_SAMPLER_2D_MULTISAMPLE_ARRAY
+#define GL_INT_SAMPLER_2D_MULTISAMPLE_ARRAY 0x910C
+#endif
+#ifndef GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE_ARRAY
+#define GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE_ARRAY 0x910D
+#endif
+#ifndef GL_READ_ONLY
+#define GL_READ_ONLY 0x88B8
+#endif
+#ifndef GL_READ_WRITE
+#define GL_READ_WRITE 0x88BA
+#endif
+#ifndef GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+#define GL_SHADER_IMAGE_ACCESS_BARRIER_BIT 0x00000020
+#endif
+#ifndef GL_TEXTURE_FETCH_BARRIER_BIT
+#define GL_TEXTURE_FETCH_BARRIER_BIT 0x00000008
+#endif
+#ifndef GL_TEXTURE_INTERNAL_FORMAT
+#define GL_TEXTURE_INTERNAL_FORMAT 0x1003
+#endif
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
+#endif
+#ifndef GL_RG8
+#define GL_RG8 0x822B
+#endif
+#ifndef GL_R8
+#define GL_R8 0x8229
+#endif
+#ifndef GL_RGB8
+#define GL_RGB8 0x8051
+#endif
+#ifndef GL_SRGB8
+#define GL_SRGB8 0x8C41
+#endif
+#ifndef GL_SRGB_ALPHA
+#define GL_SRGB_ALPHA 0x8C42
+#endif
+#ifndef GL_SRGB8_ALPHA8
+#define GL_SRGB8_ALPHA8 0x8C43
+#endif
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
+
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+
+struct GL43DoubleUniformProcs {
+	typedef void(APIENTRY *PFN_UniformDv)(GLint location, GLsizei count, const GLdouble *value);
+	typedef void(APIENTRY *PFN_UniformMatrixDv)(GLint location, GLsizei count, GLboolean transpose, const GLdouble *value);
+
+	bool loaded = false;
+	PFN_UniformDv u1dv = nullptr;
+	PFN_UniformDv u2dv = nullptr;
+	PFN_UniformDv u3dv = nullptr;
+	PFN_UniformDv u4dv = nullptr;
+	PFN_UniformMatrixDv m2dv = nullptr;
+	PFN_UniformMatrixDv m3dv = nullptr;
+	PFN_UniformMatrixDv m4dv = nullptr;
+	PFN_UniformMatrixDv m2x3dv = nullptr;
+	PFN_UniformMatrixDv m2x4dv = nullptr;
+	PFN_UniformMatrixDv m3x2dv = nullptr;
+	PFN_UniformMatrixDv m3x4dv = nullptr;
+	PFN_UniformMatrixDv m4x2dv = nullptr;
+	PFN_UniformMatrixDv m4x3dv = nullptr;
+
+	void ensure_loaded() {
+		if (loaded) {
+			return;
+		}
+		loaded = true;
+#ifdef GLES_OVER_GL
+#if defined(WINDOWS_ENABLED)
+		auto gp = [](const char *n) -> void * { return (void *)wglGetProcAddress(n); };
+#elif defined(X11_ENABLED)
+		static void *s_lib_gl = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
+		if (!s_lib_gl) s_lib_gl = dlopen("libGL.so", RTLD_LAZY | RTLD_LOCAL);
+		typedef void *(*GLXGetProc)(const unsigned char *);
+		static GLXGetProc s_glx = s_lib_gl ? (GLXGetProc)dlsym(s_lib_gl, "glXGetProcAddressARB") : nullptr;
+		if (!s_glx && s_lib_gl) s_glx = (GLXGetProc)dlsym(s_lib_gl, "glXGetProcAddress");
+		auto gp = [](const char *n) -> void * { return s_glx ? s_glx((const unsigned char *)n) : nullptr; };
+#else
+		auto gp = [](const char *) -> void * { return nullptr; };
+#endif
+		u1dv = (PFN_UniformDv)gp("glUniform1dv");
+		u2dv = (PFN_UniformDv)gp("glUniform2dv");
+		u3dv = (PFN_UniformDv)gp("glUniform3dv");
+		u4dv = (PFN_UniformDv)gp("glUniform4dv");
+		m2dv = (PFN_UniformMatrixDv)gp("glUniformMatrix2dv");
+		m3dv = (PFN_UniformMatrixDv)gp("glUniformMatrix3dv");
+		m4dv = (PFN_UniformMatrixDv)gp("glUniformMatrix4dv");
+		m2x3dv = (PFN_UniformMatrixDv)gp("glUniformMatrix2x3dv");
+		m2x4dv = (PFN_UniformMatrixDv)gp("glUniformMatrix2x4dv");
+		m3x2dv = (PFN_UniformMatrixDv)gp("glUniformMatrix3x2dv");
+		m3x4dv = (PFN_UniformMatrixDv)gp("glUniformMatrix3x4dv");
+		m4x2dv = (PFN_UniformMatrixDv)gp("glUniformMatrix4x2dv");
+		m4x3dv = (PFN_UniformMatrixDv)gp("glUniformMatrix4x3dv");
+#endif
+	}
+};
+
+static GL43DoubleUniformProcs s_double_uniform_procs;
+
+struct GL43ImageProcs {
+	typedef void(APIENTRY *PFN_BindImageTexture)(GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format);
+	typedef void(APIENTRY *PFN_MemoryBarrier)(GLbitfield barriers);
+
+	bool loaded = false;
+	PFN_BindImageTexture bind_image_texture = nullptr;
+	PFN_MemoryBarrier memory_barrier = nullptr;
+
+	void ensure_loaded() {
+		if (loaded) {
+			return;
+		}
+		loaded = true;
+#ifdef GLES_OVER_GL
+#if defined(WINDOWS_ENABLED)
+		auto gp = [](const char *n) -> void * { return (void *)wglGetProcAddress(n); };
+#elif defined(X11_ENABLED)
+		static void *s_lib_gl = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
+		if (!s_lib_gl) s_lib_gl = dlopen("libGL.so", RTLD_LAZY | RTLD_LOCAL);
+		typedef void *(*GLXGetProc)(const unsigned char *);
+		static GLXGetProc s_glx = s_lib_gl ? (GLXGetProc)dlsym(s_lib_gl, "glXGetProcAddressARB") : nullptr;
+		if (!s_glx && s_lib_gl) s_glx = (GLXGetProc)dlsym(s_lib_gl, "glXGetProcAddress");
+		auto gp = [](const char *n) -> void * { return s_glx ? s_glx((const unsigned char *)n) : nullptr; };
+#else
+		auto gp = [](const char *) -> void * { return nullptr; };
+#endif
+		bind_image_texture = (PFN_BindImageTexture)gp("glBindImageTexture");
+		memory_barrier = (PFN_MemoryBarrier)gp("glMemoryBarrier");
+#endif
+	}
+};
+
+static GL43ImageProcs s_image_procs;
+
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_RGBA32F
+#define GL_RGBA32F 0x8814
+#endif
+#ifndef GL_RGB16F
+#define GL_RGB16F 0x881B
+#endif
+#ifndef GL_RGB32F
+#define GL_RGB32F 0x8815
+#endif
+#ifndef GL_RG32F
+#define GL_RG32F 0x8230
+#endif
+#ifndef GL_RG16F
+#define GL_RG16F 0x822F
+#endif
+#ifndef GL_R11F_G11F_B10F
+#define GL_R11F_G11F_B10F 0x8C3A
+#endif
+#ifndef GL_R32F
+#define GL_R32F 0x822E
+#endif
+#ifndef GL_R16F
+#define GL_R16F 0x822D
+#endif
+#ifndef GL_RGBA16
+#define GL_RGBA16 0x805B
+#endif
+#ifndef GL_RGB10_A2
+#define GL_RGB10_A2 0x8059
+#endif
+#ifndef GL_RG16
+#define GL_RG16 0x822C
+#endif
+#ifndef GL_R16
+#define GL_R16 0x822A
+#endif
+#ifndef GL_RGBA16_SNORM
+#define GL_RGBA16_SNORM 0x8F9B
+#endif
+#ifndef GL_RGBA8_SNORM
+#define GL_RGBA8_SNORM 0x8F97
+#endif
+#ifndef GL_RG16_SNORM
+#define GL_RG16_SNORM 0x8F99
+#endif
+#ifndef GL_RG8_SNORM
+#define GL_RG8_SNORM 0x8F95
+#endif
+#ifndef GL_R16_SNORM
+#define GL_R16_SNORM 0x8F98
+#endif
+#ifndef GL_R8_SNORM
+#define GL_R8_SNORM 0x8F94
+#endif
+#ifndef GL_RGBA32UI
+#define GL_RGBA32UI 0x8D70
+#endif
+#ifndef GL_RGBA16UI
+#define GL_RGBA16UI 0x8D76
+#endif
+#ifndef GL_RGB10_A2UI
+#define GL_RGB10_A2UI 0x906F
+#endif
+#ifndef GL_RGBA8UI
+#define GL_RGBA8UI 0x8D7C
+#endif
+#ifndef GL_RG32UI
+#define GL_RG32UI 0x823C
+#endif
+#ifndef GL_RG16UI
+#define GL_RG16UI 0x823A
+#endif
+#ifndef GL_RG8UI
+#define GL_RG8UI 0x8238
+#endif
+#ifndef GL_R32UI
+#define GL_R32UI 0x8236
+#endif
+#ifndef GL_R16UI
+#define GL_R16UI 0x8234
+#endif
+#ifndef GL_R8UI
+#define GL_R8UI 0x8232
+#endif
+#ifndef GL_RGBA32I
+#define GL_RGBA32I 0x8D82
+#endif
+#ifndef GL_RGBA16I
+#define GL_RGBA16I 0x8D88
+#endif
+#ifndef GL_RGBA8I
+#define GL_RGBA8I 0x8D8E
+#endif
+#ifndef GL_RG32I
+#define GL_RG32I 0x823B
+#endif
+#ifndef GL_RG16I
+#define GL_RG16I 0x8239
+#endif
+#ifndef GL_RG8I
+#define GL_RG8I 0x8237
+#endif
+#ifndef GL_R32I
+#define GL_R32I 0x8235
+#endif
+#ifndef GL_R16I
+#define GL_R16I 0x8233
+#endif
+#ifndef GL_R8I
+#define GL_R8I 0x8231
+#endif
+#ifndef GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT
+#define GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT 0x8E8E
+#endif
+#ifndef GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT
+#define GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT 0x8E8F
+#endif
+#ifndef GL_FRAMEBUFFER_SRGB
+#define GL_FRAMEBUFFER_SRGB 0x8DB9
+#endif
+#ifndef GL_SHADER_STORAGE_BUFFER
+#define GL_SHADER_STORAGE_BUFFER 0x90D2
+#endif
+#ifndef GL_SHADER_STORAGE_BARRIER_BIT
+#define GL_SHADER_STORAGE_BARRIER_BIT 0x00002000
+#endif
+#ifndef GL_BUFFER_UPDATE_BARRIER_BIT
+#define GL_BUFFER_UPDATE_BARRIER_BIT 0x00000200
+#endif
+#ifndef GL_WRITE_ONLY
+#define GL_WRITE_ONLY 0x88B9
+#endif
+#ifndef GL_TEXTURE_3D
+#define GL_TEXTURE_3D 0x806F
+#endif
+#ifndef GL_TEXTURE_2D_ARRAY
+#define GL_TEXTURE_2D_ARRAY 0x8C1A
+#endif
+#ifndef GL_TEXTURE_CUBE_MAP
+#define GL_TEXTURE_CUBE_MAP 0x8513
+#endif
+#ifndef GL_MAX_IMAGE_UNITS
+#define GL_MAX_IMAGE_UNITS 0x8F38
+#endif
+#ifndef GL_MAX_TEXTURE_IMAGE_UNITS
+#define GL_MAX_TEXTURE_IMAGE_UNITS 0x8872
+#endif
+
+struct RawComputeMaterialState {
+	struct AutoSSBO {
+		GLuint buffer = 0;
+		int size_bytes = 0;
+		uint32_t data_hash = 0;
+	};
+	const RasterizerStorageGLES3::Shader *shader_ptr = nullptr;
+	uint32_t shader_version = 0;
+	uint64_t dispatch_count = 0;
+	Map<StringName, AutoSSBO> auto_ssbos;
+};
+
+static Map<uintptr_t, RawComputeMaterialState> s_raw_compute_material_states;
+
+static GLenum _sanitize_raw_image_format(GLenum p_fmt, bool p_compressed) {
+	if (p_compressed) {
+		return 0;
+	}
+	switch (p_fmt) {
+		case GL_RGBA:
+		case GL_SRGB_ALPHA:
+		case GL_SRGB8_ALPHA8:
+			return GL_RGBA8;
+		case GL_RG:
+			return GL_RG8;
+		case GL_RED:
+			return GL_R8;
+		case GL_RGBA32F:
+		case GL_RGBA16F:
+		case GL_RG32F:
+		case GL_RG16F:
+		case GL_R11F_G11F_B10F:
+		case GL_R32F:
+		case GL_R16F:
+		case GL_RGBA16:
+		case GL_RGB10_A2:
+		case GL_RGBA8:
+		case GL_RG16:
+		case GL_RG8:
+		case GL_R16:
+		case GL_R8:
+		case GL_RGBA16_SNORM:
+		case GL_RGBA8_SNORM:
+		case GL_RG16_SNORM:
+		case GL_RG8_SNORM:
+		case GL_R16_SNORM:
+		case GL_R8_SNORM:
+		case GL_RGBA32UI:
+		case GL_RGBA16UI:
+		case GL_RGB10_A2UI:
+		case GL_RGBA8UI:
+		case GL_RG32UI:
+		case GL_RG16UI:
+		case GL_RG8UI:
+		case GL_R32UI:
+		case GL_R16UI:
+		case GL_R8UI:
+		case GL_RGBA32I:
+		case GL_RGBA16I:
+		case GL_RGBA8I:
+		case GL_RG32I:
+		case GL_RG16I:
+		case GL_RG8I:
+		case GL_R32I:
+		case GL_R16I:
+		case GL_R8I:
+			return p_fmt;
+		default:
+			return 0;
+	}
+}
+
+struct RawImageConvertCache {
+	struct Entry {
+		GLuint src_tex = 0;
+		GLuint dst_tex = 0;
+		GLenum dst_fmt = 0;
+		uint32_t src_version = 0;
+		int width = 0;
+		int height = 0;
+		uint64_t last_frame = 0;
+	};
+
+	GLuint fbo = 0;
+	GLuint vao = 0;
+	GLuint program = 0;
+	GLint src_loc = -1;
+	Map<uint32_t, Entry> entries;
+
+	bool ensure_program() {
+		if (program != 0) {
+			return true;
+		}
+		const char *vs_src =
+#ifdef GLES_OVER_GL
+				"#version 330 core\n"
+#else
+				"#version 300 es\n"
+#endif
+				"void main() {\n"
+				"    vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n"
+				"    gl_Position = vec4(pos, 0.0, 1.0);\n"
+				"}\n";
+		const char *fs_src =
+#ifdef GLES_OVER_GL
+				"#version 330 core\n"
+#else
+				"#version 300 es\nprecision highp float;\n"
+#endif
+				"out vec4 frag_color;\n"
+				"uniform sampler2D u_src;\n"
+				"void main() {\n"
+				"    frag_color = texelFetch(u_src, ivec2(gl_FragCoord.xy), 0);\n"
+				"}\n";
+
+		auto compile = [](GLenum t, const char *s) -> GLuint {
+			GLuint sh = glCreateShader(t);
+			glShaderSource(sh, 1, &s, nullptr);
+			glCompileShader(sh);
+			GLint ok = 0;
+			glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+			if (!ok) {
+				glDeleteShader(sh);
+				return 0;
+			}
+			return sh;
+		};
+		GLuint vs = compile(GL_VERTEX_SHADER, vs_src);
+		GLuint fs = compile(GL_FRAGMENT_SHADER, fs_src);
+		if (!vs || !fs) {
+			if (vs) glDeleteShader(vs);
+			if (fs) glDeleteShader(fs);
+			return false;
+		}
+		program = glCreateProgram();
+		glAttachShader(program, vs);
+		glAttachShader(program, fs);
+		glLinkProgram(program);
+		glDeleteShader(vs);
+		glDeleteShader(fs);
+		GLint ok = 0;
+		glGetProgramiv(program, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			glDeleteProgram(program);
+			program = 0;
+			return false;
+		}
+		src_loc = glGetUniformLocation(program, "u_src");
+		glGenFramebuffers(1, &fbo);
+		glGenVertexArrays(1, &vao);
+		return true;
+	}
+
+	GLuint get_converted_rgba(uint32_t p_rid_id, GLuint p_src_tex, GLenum p_src_fmt, int p_w, int p_h, uint32_t p_version, bool p_dynamic, uint64_t p_frame, GLenum &r_out_fmt) {
+		if (!ensure_program() || p_src_tex == 0 || p_w <= 0 || p_h <= 0) {
+			return 0;
+		}
+
+		GLenum dst_fmt = GL_RGBA8;
+		GLenum data_type = GL_UNSIGNED_BYTE;
+		if (p_src_fmt == GL_RGB32F) {
+			dst_fmt = GL_RGBA32F;
+			data_type = GL_FLOAT;
+		} else if (p_src_fmt == GL_RGB16F || p_src_fmt == GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT || p_src_fmt == GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT) {
+			dst_fmt = GL_RGBA16F;
+			data_type = GL_HALF_FLOAT;
+		}
+		r_out_fmt = dst_fmt;
+
+		Entry *e = &entries[p_rid_id];
+
+		bool need_realloc = (e->dst_tex == 0 || e->width != p_w || e->height != p_h || e->dst_fmt != dst_fmt);
+		bool need_blit = need_realloc || (e->src_tex != p_src_tex) || (e->src_version != p_version) || (p_dynamic && e->last_frame != p_frame);
+
+		if (!need_blit) {
+			e->last_frame = p_frame;
+			return e->dst_tex;
+		}
+
+		GLint prev_fbo = 0;
+		GLint prev_vp[4] = { 0, 0, 0, 0 };
+		GLint prev_vao = 0;
+		GLint prev_prog = 0;
+		GLint prev_active_tex = GL_TEXTURE0;
+		GLboolean prev_blend = glIsEnabled(GL_BLEND);
+		GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
+		GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
+		GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
+		GLboolean prev_srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+		GLboolean prev_depth_mask = GL_TRUE;
+		GLboolean prev_color_mask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+		glGetIntegerv(GL_VIEWPORT, prev_vp);
+		glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+		glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+		glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_tex);
+		glGetBooleanv(GL_DEPTH_WRITEMASK, &prev_depth_mask);
+		glGetBooleanv(GL_COLOR_WRITEMASK, prev_color_mask);
+
+		if (need_realloc) {
+			if (e->dst_tex == 0) {
+				glGenTextures(1, &e->dst_tex);
+			}
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, e->dst_tex);
+			glTexImage2D(GL_TEXTURE_2D, 0, dst_fmt, p_w, p_h, 0, GL_RGBA, data_type, nullptr);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		}
+
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, e->dst_tex, 0);
+		GLenum db = GL_COLOR_ATTACHMENT0;
+		glDrawBuffers(1, &db);
+		glViewport(0, 0, p_w, p_h);
+
+		glDisable(GL_BLEND);
+		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_CULL_FACE);
+		glDisable(GL_SCISSOR_TEST);
+		glDisable(GL_FRAMEBUFFER_SRGB);
+		glDepthMask(GL_FALSE);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+		glUseProgram(program);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, p_src_tex);
+		if (src_loc >= 0) {
+			glUniform1i(src_loc, 0);
+		}
+		glBindVertexArray(vao);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+		glBindTexture(GL_TEXTURE_2D, 0);
+
+		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+		glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+		glBindVertexArray((GLuint)prev_vao);
+		glUseProgram((GLuint)prev_prog);
+		glActiveTexture((GLenum)prev_active_tex);
+		glDepthMask(prev_depth_mask);
+		glColorMask(prev_color_mask[0], prev_color_mask[1], prev_color_mask[2], prev_color_mask[3]);
+		if (prev_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+		if (prev_depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+		if (prev_cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+		if (prev_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+		if (prev_srgb) glEnable(GL_FRAMEBUFFER_SRGB); else glDisable(GL_FRAMEBUFFER_SRGB);
+
+		e->src_tex = p_src_tex;
+		e->dst_fmt = dst_fmt;
+		e->src_version = p_version;
+		e->width = p_w;
+		e->height = p_h;
+		e->last_frame = p_frame;
+		return e->dst_tex;
+	}
+
+	void cleanup() {
+		for (Map<uint32_t, Entry>::Element *E = entries.front(); E; E = E->next()) {
+			if (E->get().dst_tex) {
+				glDeleteTextures(1, &E->get().dst_tex);
+			}
+		}
+		entries.clear();
+		if (fbo) { glDeleteFramebuffers(1, &fbo); fbo = 0; }
+		if (vao) { glDeleteVertexArrays(1, &vao); vao = 0; }
+		if (program) { glDeleteProgram(program); program = 0; }
+		src_loc = -1;
+	}
+};
+
+static RawImageConvertCache s_raw_image_convert_cache;
 
 extern std::atomic<int> vs_force_sync_shader_compile;
 
@@ -2031,7 +2772,1108 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 		RasterizerStorageGLES3::Material *material = e->material;
 
 		if (material && material->shader && material->shader->is_raw_glsl) {
-			if (!material->shader->valid || material->shader->raw_program == 0 || p_directional_add) {
+			RasterizerStorageGLES3::Shader *rshader = material->shader;
+			if (!rshader->valid || (rshader->raw_program == 0 && rshader->raw_compute_program == 0) || p_directional_add) {
+				if (ShaderGLES3::get_active()) {
+					ShaderGLES3::get_active()->unbind();
+				}
+				prev_material = nullptr;
+				prev_geometry = nullptr;
+				prev_owner = nullptr;
+				prev_base_type = VS::INSTANCE_MAX;
+				prev_shading = 0xFFFFFFFF;
+				prev_skeleton = nullptr;
+				prev_use_instancing = false;
+				prev_octahedral_compression = false;
+				prev_opaque_prepass = false;
+				first = true;
+				continue;
+			}
+
+			auto upload_cm = [](GLint p_loc, const CameraMatrix &p_cm) {
+				float m[16];
+				for (int c = 0; c < 4; c++) {
+					for (int r = 0; r < 4; r++) {
+						m[c * 4 + r] = (float)p_cm.matrix[c][r];
+					}
+				}
+				glUniformMatrix4fv(p_loc, 1, GL_FALSE, m);
+			};
+			auto upload_xf = [](GLint p_loc, const Transform &p_t) {
+				float m[16] = {
+					(float)p_t.basis.elements[0][0], (float)p_t.basis.elements[1][0], (float)p_t.basis.elements[2][0], 0.0f,
+					(float)p_t.basis.elements[0][1], (float)p_t.basis.elements[1][1], (float)p_t.basis.elements[2][1], 0.0f,
+					(float)p_t.basis.elements[0][2], (float)p_t.basis.elements[1][2], (float)p_t.basis.elements[2][2], 0.0f,
+					(float)p_t.origin.x, (float)p_t.origin.y, (float)p_t.origin.z, 1.0f
+				};
+				glUniformMatrix4fv(p_loc, 1, GL_FALSE, m);
+			};
+			auto upload_mat3 = [](GLint p_loc, const Basis &p_b) {
+				float nm[9] = {
+					(float)p_b.elements[0][0], (float)p_b.elements[1][0], (float)p_b.elements[2][0],
+					(float)p_b.elements[0][1], (float)p_b.elements[1][1], (float)p_b.elements[2][1],
+					(float)p_b.elements[0][2], (float)p_b.elements[1][2], (float)p_b.elements[2][2]
+				};
+				glUniformMatrix3fv(p_loc, 1, GL_FALSE, nm);
+			};
+
+			static uint64_t s_raw_last_frame = 0;
+			static uint64_t s_raw_last_usec = 0;
+			static float s_raw_delta_time = 0.0f;
+			if (storage->frame.count != s_raw_last_frame) {
+				uint64_t now = OS::get_singleton()->get_ticks_usec();
+				s_raw_delta_time = (s_raw_last_usec != 0 && now >= s_raw_last_usec) ? (float)((now - s_raw_last_usec) / 1000000.0) : 0.0f;
+				s_raw_last_usec = now;
+				s_raw_last_frame = storage->frame.count;
+			}
+
+			Transform view_xf = p_view_transform.affine_inverse();
+			const Transform &model_xf = e->instance->transform;
+
+			int tc_mat = material->textures.size();
+			const RID *mtex_mat = material->textures.ptr();
+			auto resolve_raw_tex_ex = [&](int p_slot, GLenum p_default_target, GLuint &r_tex, GLenum &r_target, GLenum &r_int_fmt, bool &r_compressed, uint32_t &r_rid_id, uint32_t &r_version, int &r_w, int &r_h, int &r_d, bool &r_dynamic) {
+				r_tex = 0;
+				r_target = p_default_target;
+				r_int_fmt = 0;
+				r_compressed = false;
+				r_rid_id = 0;
+				r_version = 0;
+				r_w = 0;
+				r_h = 0;
+				r_d = 1;
+				r_dynamic = false;
+				if (p_slot >= 0 && p_slot < tc_mat && mtex_mat[p_slot].is_valid()) {
+					RID tid = mtex_mat[p_slot];
+					if (storage->texture_owner.owns(tid)) {
+						RasterizerStorageGLES3::Texture *t = storage->texture_owner.getornull(tid);
+						if (t) {
+							t = t->get_ptr();
+							if (t->render_target) {
+								t->render_target->used_in_frame = true;
+								r_dynamic = true;
+							}
+							r_target = t->target;
+							r_tex = t->tex_id;
+							r_int_fmt = t->gl_internal_format_cache;
+							r_compressed = t->compressed;
+							r_rid_id = tid.get_id();
+							r_version = t->version;
+							r_w = t->width;
+							r_h = t->height;
+							r_d = MAX(1, t->depth);
+						}
+					} else if (GL43Server::get_singleton()) {
+						uint32_t gl_tex = 0, gl_target = 0, gl_fmt = 0;
+						if (GL43Server::get_singleton()->resolve_own_texture(tid, gl_tex, gl_target, gl_fmt, &r_w, &r_h, &r_d)) {
+							r_tex = (GLuint)gl_tex;
+							r_target = (GLenum)gl_target;
+							r_int_fmt = (GLenum)gl_fmt;
+							r_rid_id = tid.get_id();
+						}
+					}
+				}
+			};
+
+			auto extract_floats_shared = [](const Variant &p_v, int p_count, double *r_out, bool p_linear_color) {
+				for (int k = 0; k < p_count; k++) r_out[k] = 0.0;
+				switch (p_v.get_type()) {
+					case Variant::BOOL: r_out[0] = bool(p_v) ? 1.0 : 0.0; break;
+					case Variant::INT: r_out[0] = (double)(int64_t)p_v; break;
+					case Variant::REAL: r_out[0] = (double)p_v; break;
+					case Variant::VECTOR2: { Vector2 v = p_v; if (p_count > 0) r_out[0] = v.x; if (p_count > 1) r_out[1] = v.y; } break;
+					case Variant::VECTOR3: { Vector3 v = p_v; if (p_count > 0) r_out[0] = v.x; if (p_count > 1) r_out[1] = v.y; if (p_count > 2) r_out[2] = v.z; if (p_count > 3) r_out[3] = 1.0; } break;
+					case Variant::COLOR: { Color c = p_v; if (p_linear_color) c = c.to_linear(); if (p_count > 0) r_out[0] = c.r; if (p_count > 1) r_out[1] = c.g; if (p_count > 2) r_out[2] = c.b; if (p_count > 3) r_out[3] = c.a; } break;
+					case Variant::QUAT: { Quat q = p_v; if (p_count > 0) r_out[0] = q.x; if (p_count > 1) r_out[1] = q.y; if (p_count > 2) r_out[2] = q.z; if (p_count > 3) r_out[3] = q.w; } break;
+					case Variant::RECT2: { Rect2 rc = p_v; if (p_count > 0) r_out[0] = rc.position.x; if (p_count > 1) r_out[1] = rc.position.y; if (p_count > 2) r_out[2] = rc.size.x; if (p_count > 3) r_out[3] = rc.size.y; } break;
+					case Variant::PLANE: { Plane p = p_v; if (p_count > 0) r_out[0] = p.normal.x; if (p_count > 1) r_out[1] = p.normal.y; if (p_count > 2) r_out[2] = p.normal.z; if (p_count > 3) r_out[3] = p.d; } break;
+					case Variant::POOL_INT_ARRAY: { PoolIntArray pa = p_v; int cnt = MIN(pa.size(), p_count); PoolIntArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) r_out[k] = (double)r[k]; } break;
+					case Variant::POOL_REAL_ARRAY: { PoolRealArray pa = p_v; int cnt = MIN(pa.size(), p_count); PoolRealArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) r_out[k] = (double)r[k]; } break;
+					case Variant::ARRAY: { Array a = p_v; int cnt = MIN(a.size(), p_count); for (int k = 0; k < cnt; k++) r_out[k] = (double)a[k]; } break;
+					default: break;
+				}
+			};
+			auto extract_ints_shared = [](const Variant &p_v, int p_count, int32_t *r_out, bool p_as_bool) {
+				for (int k = 0; k < p_count; k++) r_out[k] = 0;
+				switch (p_v.get_type()) {
+					case Variant::BOOL: { int32_t bv = bool(p_v) ? 1 : 0; if (p_as_bool) { for (int k = 0; k < p_count; k++) r_out[k] = bv; } else { r_out[0] = bv; } } break;
+					case Variant::INT: { int64_t iv = (int64_t)p_v; if (p_as_bool && p_count > 1) { for (int k = 0; k < p_count; k++) r_out[k] = ((iv & (1LL << k)) != 0) ? 1 : 0; } else { r_out[0] = (int32_t)iv; } } break;
+					case Variant::REAL: r_out[0] = (int32_t)(double)p_v; break;
+					case Variant::VECTOR2: { Vector2 v = p_v; if (p_count > 0) r_out[0] = (int32_t)v.x; if (p_count > 1) r_out[1] = (int32_t)v.y; } break;
+					case Variant::VECTOR3: { Vector3 v = p_v; if (p_count > 0) r_out[0] = (int32_t)v.x; if (p_count > 1) r_out[1] = (int32_t)v.y; if (p_count > 2) r_out[2] = (int32_t)v.z; } break;
+					case Variant::RECT2: { Rect2 rc = p_v; if (p_count > 0) r_out[0] = (int32_t)rc.position.x; if (p_count > 1) r_out[1] = (int32_t)rc.position.y; if (p_count > 2) r_out[2] = (int32_t)rc.size.x; if (p_count > 3) r_out[3] = (int32_t)rc.size.y; } break;
+					case Variant::PLANE: { Plane p = p_v; if (p_count > 0) r_out[0] = (int32_t)p.normal.x; if (p_count > 1) r_out[1] = (int32_t)p.normal.y; if (p_count > 2) r_out[2] = (int32_t)p.normal.z; if (p_count > 3) r_out[3] = (int32_t)p.d; } break;
+					case Variant::QUAT: { Quat q = p_v; if (p_count > 0) r_out[0] = (int32_t)q.x; if (p_count > 1) r_out[1] = (int32_t)q.y; if (p_count > 2) r_out[2] = (int32_t)q.z; if (p_count > 3) r_out[3] = (int32_t)q.w; } break;
+					case Variant::COLOR: { Color c = p_v; if (p_count > 0) r_out[0] = (int32_t)c.r; if (p_count > 1) r_out[1] = (int32_t)c.g; if (p_count > 2) r_out[2] = (int32_t)c.b; if (p_count > 3) r_out[3] = (int32_t)c.a; } break;
+					case Variant::POOL_INT_ARRAY: { PoolIntArray pa = p_v; int cnt = MIN(pa.size(), p_count); PoolIntArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) r_out[k] = r[k]; } break;
+					case Variant::ARRAY: { Array a = p_v; int cnt = MIN(a.size(), p_count); for (int k = 0; k < cnt; k++) r_out[k] = (int32_t)(int64_t)a[k]; } break;
+					default: break;
+				}
+				if (p_as_bool) { for (int k = 0; k < p_count; k++) r_out[k] = (r_out[k] != 0) ? 1 : 0; }
+			};
+			auto extract_uints_shared = [](const Variant &p_v, int p_count, uint32_t *r_out) {
+				for (int k = 0; k < p_count; k++) r_out[k] = 0;
+				switch (p_v.get_type()) {
+					case Variant::BOOL: r_out[0] = bool(p_v) ? 1u : 0u; break;
+					case Variant::INT: r_out[0] = (uint32_t)(int64_t)p_v; break;
+					case Variant::REAL: r_out[0] = (uint32_t)MAX(0.0, (double)p_v); break;
+					case Variant::VECTOR2: { Vector2 v = p_v; if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)v.x); if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)v.y); } break;
+					case Variant::VECTOR3: { Vector3 v = p_v; if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)v.x); if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)v.y); if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0, (double)v.z); } break;
+					case Variant::RECT2: { Rect2 rc = p_v; if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)rc.position.x); if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)rc.position.y); if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0, (double)rc.size.x); if (p_count > 3) r_out[3] = (uint32_t)MAX(0.0, (double)rc.size.y); } break;
+					case Variant::PLANE: { Plane p = p_v; if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)p.normal.x); if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)p.normal.y); if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0, (double)p.normal.z); if (p_count > 3) r_out[3] = (uint32_t)MAX(0.0, (double)p.d); } break;
+					case Variant::QUAT: { Quat q = p_v; if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)q.x); if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)q.y); if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0, (double)q.z); if (p_count > 3) r_out[3] = (uint32_t)MAX(0.0, (double)q.w); } break;
+					case Variant::COLOR: { Color c = p_v; if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0f, c.r); if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0f, c.g); if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0f, c.b); if (p_count > 3) r_out[3] = (uint32_t)MAX(0.0f, c.a); } break;
+					case Variant::POOL_INT_ARRAY: { PoolIntArray pa = p_v; int cnt = MIN(pa.size(), p_count); PoolIntArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) r_out[k] = (uint32_t)r[k]; } break;
+					case Variant::ARRAY: { Array a = p_v; int cnt = MIN(a.size(), p_count); for (int k = 0; k < cnt; k++) r_out[k] = (uint32_t)(int64_t)a[k]; } break;
+					default: break;
+				}
+			};
+			auto extract_matrix_shared = [](const Variant &p_v, int p_cols, int p_rows, double *r_out) {
+				int total = p_cols * p_rows;
+				for (int k = 0; k < total; k++) r_out[k] = 0.0;
+				switch (p_v.get_type()) {
+					case Variant::TRANSFORM2D: {
+						Transform2D t = p_v;
+						int max_c = MIN(3, p_cols), max_r = MIN(2, p_rows);
+						for (int c = 0; c < max_c; c++) for (int r = 0; r < max_r; r++) r_out[c * p_rows + r] = t.elements[c][r];
+						if (p_cols >= 3 && p_rows >= 3) r_out[2 * p_rows + 2] = 1.0;
+					} break;
+					case Variant::BASIS: {
+						Basis b = p_v;
+						int max_c = MIN(3, p_cols), max_r = MIN(3, p_rows);
+						for (int c = 0; c < max_c; c++) for (int r = 0; r < max_r; r++) r_out[c * p_rows + r] = b.elements[r][c];
+						if (p_cols == 4 && p_rows == 4) r_out[15] = 1.0;
+					} break;
+					case Variant::TRANSFORM: {
+						Transform t = p_v;
+						int max_c = MIN(3, p_cols), max_r = MIN(3, p_rows);
+						for (int c = 0; c < max_c; c++) for (int r = 0; r < max_r; r++) r_out[c * p_rows + r] = t.basis.elements[r][c];
+						if (p_cols >= 4) {
+							for (int r = 0; r < max_r; r++) r_out[3 * p_rows + r] = t.origin[r];
+							if (p_rows == 4) r_out[3 * 4 + 3] = 1.0;
+						}
+					} break;
+					case Variant::POOL_REAL_ARRAY: { PoolRealArray pa = p_v; int cnt = MIN(pa.size(), total); PoolRealArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) r_out[k] = (double)r[k]; } break;
+					case Variant::ARRAY: { Array a = p_v; int cnt = MIN(a.size(), total); for (int k = 0; k < cnt; k++) r_out[k] = (double)a[k]; } break;
+					default: break;
+				}
+			};
+			auto upload_scalar_vec_mat_uniform = [&](const RasterizerStorageGLES3::Shader::RawUniform &ru, const Variant &val) {
+				bool is_double_type = false, is_bool_type = false, is_int_type = false, is_uint_type = false;
+				int vec_comps = 0, mat_cols = 0, mat_rows = 0;
+				switch (ru.gl_type) {
+					case GL_BOOL: is_bool_type = true; vec_comps = 1; break;
+					case GL_BOOL_VEC2: is_bool_type = true; vec_comps = 2; break;
+					case GL_BOOL_VEC3: is_bool_type = true; vec_comps = 3; break;
+					case GL_BOOL_VEC4: is_bool_type = true; vec_comps = 4; break;
+					case GL_INT: is_int_type = true; vec_comps = 1; break;
+					case GL_INT_VEC2: is_int_type = true; vec_comps = 2; break;
+					case GL_INT_VEC3: is_int_type = true; vec_comps = 3; break;
+					case GL_INT_VEC4: is_int_type = true; vec_comps = 4; break;
+					case GL_UNSIGNED_INT: is_uint_type = true; vec_comps = 1; break;
+					case GL_UNSIGNED_INT_VEC2: is_uint_type = true; vec_comps = 2; break;
+					case GL_UNSIGNED_INT_VEC3: is_uint_type = true; vec_comps = 3; break;
+					case GL_UNSIGNED_INT_VEC4: is_uint_type = true; vec_comps = 4; break;
+					case GL_DOUBLE: is_double_type = true;
+					case GL_FLOAT: vec_comps = 1; break;
+					case GL_DOUBLE_VEC2: is_double_type = true;
+					case GL_FLOAT_VEC2: vec_comps = 2; break;
+					case GL_DOUBLE_VEC3: is_double_type = true;
+					case GL_FLOAT_VEC3: vec_comps = 3; break;
+					case GL_DOUBLE_VEC4: is_double_type = true;
+					case GL_FLOAT_VEC4: vec_comps = 4; break;
+					case GL_DOUBLE_MAT2: is_double_type = true;
+					case GL_FLOAT_MAT2: mat_cols = 2; mat_rows = 2; break;
+					case GL_DOUBLE_MAT3: is_double_type = true;
+					case GL_FLOAT_MAT3: mat_cols = 3; mat_rows = 3; break;
+					case GL_DOUBLE_MAT4: is_double_type = true;
+					case GL_FLOAT_MAT4: mat_cols = 4; mat_rows = 4; break;
+					case GL_DOUBLE_MAT2x3: is_double_type = true;
+					case GL_FLOAT_MAT2x3: mat_cols = 2; mat_rows = 3; break;
+					case GL_DOUBLE_MAT2x4: is_double_type = true;
+					case GL_FLOAT_MAT2x4: mat_cols = 2; mat_rows = 4; break;
+					case GL_DOUBLE_MAT3x2: is_double_type = true;
+					case GL_FLOAT_MAT3x2: mat_cols = 3; mat_rows = 2; break;
+					case GL_DOUBLE_MAT3x4: is_double_type = true;
+					case GL_FLOAT_MAT3x4: mat_cols = 3; mat_rows = 4; break;
+					case GL_DOUBLE_MAT4x2: is_double_type = true;
+					case GL_FLOAT_MAT4x2: mat_cols = 4; mat_rows = 2; break;
+					case GL_DOUBLE_MAT4x3: is_double_type = true;
+					case GL_FLOAT_MAT4x3: mat_cols = 4; mat_rows = 3; break;
+					default: break;
+				}
+				if (is_double_type) s_double_uniform_procs.ensure_loaded();
+				const int n = MAX(1, ru.array_size);
+
+				if (mat_cols > 0 && mat_rows > 0) {
+					int stride = mat_cols * mat_rows;
+					Vector<double> dbuf;
+					dbuf.resize(n * stride);
+					double *ddst = dbuf.ptrw();
+					memset(ddst, 0, sizeof(double) * dbuf.size());
+					if (ru.array_size == 1) extract_matrix_shared(val, mat_cols, mat_rows, ddst);
+					else if (val.get_type() == Variant::ARRAY) { Array arr = val; int cnt = MIN(arr.size(), n); for (int ai = 0; ai < cnt; ai++) extract_matrix_shared(arr[ai], mat_cols, mat_rows, ddst + ai * stride); }
+					else if (val.get_type() == Variant::POOL_REAL_ARRAY) { PoolRealArray pa = val; int cnt = MIN(pa.size(), n * stride); PoolRealArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) ddst[k] = (double)r[k]; }
+
+					if (is_double_type) {
+						if (mat_cols == 2 && mat_rows == 2 && s_double_uniform_procs.m2dv) s_double_uniform_procs.m2dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 3 && mat_rows == 3 && s_double_uniform_procs.m3dv) s_double_uniform_procs.m3dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 4 && mat_rows == 4 && s_double_uniform_procs.m4dv) s_double_uniform_procs.m4dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 2 && mat_rows == 3 && s_double_uniform_procs.m2x3dv) s_double_uniform_procs.m2x3dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 2 && mat_rows == 4 && s_double_uniform_procs.m2x4dv) s_double_uniform_procs.m2x4dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 3 && mat_rows == 2 && s_double_uniform_procs.m3x2dv) s_double_uniform_procs.m3x2dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 3 && mat_rows == 4 && s_double_uniform_procs.m3x4dv) s_double_uniform_procs.m3x4dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 4 && mat_rows == 2 && s_double_uniform_procs.m4x2dv) s_double_uniform_procs.m4x2dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 4 && mat_rows == 3 && s_double_uniform_procs.m4x3dv) s_double_uniform_procs.m4x3dv(ru.location, n, GL_FALSE, ddst);
+					} else {
+						Vector<float> fbuf;
+						fbuf.resize(n * stride);
+						float *fdst = fbuf.ptrw();
+						for (int k = 0; k < n * stride; k++) fdst[k] = (float)ddst[k];
+						if (mat_cols == 2 && mat_rows == 2) glUniformMatrix2fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 3 && mat_rows == 3) glUniformMatrix3fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 4 && mat_rows == 4) glUniformMatrix4fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 2 && mat_rows == 3) glUniformMatrix2x3fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 2 && mat_rows == 4) glUniformMatrix2x4fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 3 && mat_rows == 2) glUniformMatrix3x2fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 3 && mat_rows == 4) glUniformMatrix3x4fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 4 && mat_rows == 2) glUniformMatrix4x2fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 4 && mat_rows == 3) glUniformMatrix4x3fv(ru.location, n, GL_FALSE, fdst);
+					}
+					return;
+				}
+				if (is_bool_type || is_int_type) {
+					Vector<GLint> ibuf;
+					ibuf.resize(n * vec_comps);
+					GLint *idst = ibuf.ptrw();
+					memset(idst, 0, sizeof(GLint) * ibuf.size());
+					if (!ru.is_array) extract_ints_shared(val, vec_comps, idst, is_bool_type);
+					else if (val.get_type() == Variant::ARRAY) { Array arr = val; int cnt = MIN(arr.size(), n); for (int ai = 0; ai < cnt; ai++) extract_ints_shared(arr[ai], vec_comps, idst + ai * vec_comps, is_bool_type); }
+					else if (val.get_type() == Variant::POOL_INT_ARRAY) {
+						PoolIntArray pa = val;
+						if (is_bool_type && vec_comps > 1 && pa.size() <= n) {
+							int cnt = MIN(pa.size(), n); PoolIntArray::Read r = pa.read();
+							for (int ai = 0; ai < cnt; ai++) for (int c = 0; c < vec_comps; c++) idst[ai * vec_comps + c] = ((r[ai] & (1 << c)) != 0) ? 1 : 0;
+						} else {
+							int cnt = MIN(pa.size(), n * vec_comps); PoolIntArray::Read r = pa.read();
+							for (int k = 0; k < cnt; k++) idst[k] = is_bool_type ? (r[k] != 0 ? 1 : 0) : r[k];
+						}
+					}
+					if (vec_comps == 1) glUniform1iv(ru.location, n, idst);
+					else if (vec_comps == 2) glUniform2iv(ru.location, n, idst);
+					else if (vec_comps == 3) glUniform3iv(ru.location, n, idst);
+					else if (vec_comps == 4) glUniform4iv(ru.location, n, idst);
+					return;
+				}
+				if (is_uint_type) {
+					Vector<GLuint> ubuf;
+					ubuf.resize(n * vec_comps);
+					GLuint *udst = ubuf.ptrw();
+					memset(udst, 0, sizeof(GLuint) * ubuf.size());
+					if (!ru.is_array) extract_uints_shared(val, vec_comps, udst);
+					else if (val.get_type() == Variant::ARRAY) { Array arr = val; int cnt = MIN(arr.size(), n); for (int ai = 0; ai < cnt; ai++) extract_uints_shared(arr[ai], vec_comps, udst + ai * vec_comps); }
+					else if (val.get_type() == Variant::POOL_INT_ARRAY) { PoolIntArray pa = val; int cnt = MIN(pa.size(), n * vec_comps); PoolIntArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) udst[k] = (GLuint)r[k]; }
+					if (vec_comps == 1) glUniform1uiv(ru.location, n, udst);
+					else if (vec_comps == 2) glUniform2uiv(ru.location, n, udst);
+					else if (vec_comps == 3) glUniform3uiv(ru.location, n, udst);
+					else if (vec_comps == 4) glUniform4uiv(ru.location, n, udst);
+					return;
+				}
+				if (vec_comps > 0) {
+					Vector<double> dbuf;
+					dbuf.resize(n * vec_comps);
+					double *ddst = dbuf.ptrw();
+					memset(ddst, 0, sizeof(double) * dbuf.size());
+					if (!ru.is_array) extract_floats_shared(val, vec_comps, ddst, true);
+					else if (val.get_type() == Variant::ARRAY) { Array arr = val; int cnt = MIN(arr.size(), n); for (int ai = 0; ai < cnt; ai++) extract_floats_shared(arr[ai], vec_comps, ddst + ai * vec_comps, true); }
+					else if (val.get_type() == Variant::POOL_REAL_ARRAY) { PoolRealArray pa = val; int cnt = MIN(pa.size(), n * vec_comps); PoolRealArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) ddst[k] = (double)r[k]; }
+					else if (val.get_type() == Variant::POOL_VECTOR2_ARRAY && vec_comps == 2) { PoolVector2Array pa = val; int cnt = MIN(pa.size(), n); PoolVector2Array::Read r = pa.read(); for (int ai = 0; ai < cnt; ai++) { ddst[ai * 2 + 0] = r[ai].x; ddst[ai * 2 + 1] = r[ai].y; } }
+					else if (val.get_type() == Variant::POOL_VECTOR3_ARRAY && vec_comps >= 3) { PoolVector3Array pa = val; int cnt = MIN(pa.size(), n); PoolVector3Array::Read r = pa.read(); for (int ai = 0; ai < cnt; ai++) { ddst[ai * vec_comps + 0] = r[ai].x; ddst[ai * vec_comps + 1] = r[ai].y; ddst[ai * vec_comps + 2] = r[ai].z; if (vec_comps == 4) ddst[ai * 4 + 3] = 1.0; } }
+					else if (val.get_type() == Variant::POOL_COLOR_ARRAY && vec_comps >= 3) { PoolColorArray pa = val; int cnt = MIN(pa.size(), n); PoolColorArray::Read r = pa.read(); for (int ai = 0; ai < cnt; ai++) { Color c = r[ai].to_linear(); ddst[ai * vec_comps + 0] = c.r; ddst[ai * vec_comps + 1] = c.g; ddst[ai * vec_comps + 2] = c.b; if (vec_comps == 4) ddst[ai * 4 + 3] = c.a; } }
+
+					if (is_double_type) {
+						if (vec_comps == 1 && s_double_uniform_procs.u1dv) s_double_uniform_procs.u1dv(ru.location, n, ddst);
+						else if (vec_comps == 2 && s_double_uniform_procs.u2dv) s_double_uniform_procs.u2dv(ru.location, n, ddst);
+						else if (vec_comps == 3 && s_double_uniform_procs.u3dv) s_double_uniform_procs.u3dv(ru.location, n, ddst);
+						else if (vec_comps == 4 && s_double_uniform_procs.u4dv) s_double_uniform_procs.u4dv(ru.location, n, ddst);
+					} else {
+						Vector<float> fbuf;
+						fbuf.resize(n * vec_comps);
+						float *fdst = fbuf.ptrw();
+						for (int k = 0; k < n * vec_comps; k++) fdst[k] = (float)ddst[k];
+						if (vec_comps == 1) glUniform1fv(ru.location, n, fdst);
+						else if (vec_comps == 2) glUniform2fv(ru.location, n, fdst);
+						else if (vec_comps == 3) glUniform3fv(ru.location, n, fdst);
+						else if (vec_comps == 4) glUniform4fv(ru.location, n, fdst);
+					}
+				}
+			};
+
+			// Dispatch [compute] stage on SharedGL43Context (only in color pass, not shadow/depth-only passes)
+			GLboolean cmask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+			glGetBooleanv(GL_COLOR_WRITEMASK, cmask);
+			bool is_depth_only_pass = (!cmask[0] && !cmask[1] && !cmask[2] && !cmask[3]);
+
+			if (!is_depth_only_pass && rshader->raw_compute_program != 0 && rshader->raw_compute_valid) {
+				RawComputeMaterialState &cstate = s_raw_compute_material_states[(uintptr_t)material];
+				if (cstate.shader_ptr != rshader || cstate.shader_version != rshader->version) {
+					cstate.shader_ptr = rshader;
+					cstate.shader_version = rshader->version;
+					cstate.dispatch_count = 0;
+				}
+				bool should_dispatch = (!rshader->raw_compute_once || cstate.dispatch_count == 0);
+
+				if (should_dispatch) {
+					const RasterizerStorageGLES3::Shader::RawComputeBuiltins &rcb = rshader->raw_compute_builtins;
+					const RasterizerStorageGLES3::Shader::RawUniform *rcu_ptr = rshader->raw_compute_uniforms.ptr();
+					int rcu_count = rshader->raw_compute_uniforms.size();
+
+					struct ResolvedComputeImg {
+						GLuint tex = 0;
+						GLenum target = GL_TEXTURE_2D;
+						GLenum img_fmt = GL_RGBA8;
+					};
+					Vector<ResolvedComputeImg> resolved_imgs;
+					resolved_imgs.resize(rshader->raw_compute_image_count);
+					int auto_img_w = 0, auto_img_h = 0, auto_img_d = 1;
+
+					// Pre-resolve & convert any image* uniforms on the main GL 3.3 context before switching to GL 4.3
+					for (int ui = 0; ui < rcu_count; ui++) {
+						const RasterizerStorageGLES3::Shader::RawUniform &ru = rcu_ptr[ui];
+						if (ru.img_unit < 0) {
+							continue;
+						}
+						for (int k = 0; k < ru.array_size; k++) {
+							int unit = ru.img_unit + k;
+							GLuint tex = 0;
+							GLenum target = GL_TEXTURE_2D;
+							GLenum int_fmt = 0;
+							bool compressed = false, dynamic = false;
+							uint32_t rid_id = 0, version = 0;
+							int tw = 0, th = 0, td = 1;
+							resolve_raw_tex_ex(ru.tex_slot + k, GL_TEXTURE_2D, tex, target, int_fmt, compressed, rid_id, version, tw, th, td, dynamic);
+
+#ifdef GLES_OVER_GL
+							if (tex != 0 && int_fmt == 0) {
+								GLint queried = 0;
+								WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+								glBindTexture(target, tex);
+								glGetTexLevelParameteriv(target, 0, GL_TEXTURE_INTERNAL_FORMAT, &queried);
+								glBindTexture(target, 0);
+								int_fmt = (GLenum)queried;
+							}
+#endif
+							GLenum img_fmt = int_fmt ? _sanitize_raw_image_format(int_fmt, compressed) : GL_RGBA8;
+							if (tex != 0 && img_fmt == 0 && target == GL_TEXTURE_2D && tw > 0 && th > 0) {
+								GLenum conv_fmt = GL_RGBA8;
+								GLuint conv_tex = s_raw_image_convert_cache.get_converted_rgba(rid_id, tex, int_fmt, tw, th, version, dynamic, storage->frame.count, conv_fmt);
+								if (conv_tex != 0) {
+									tex = conv_tex;
+									img_fmt = conv_fmt;
+								}
+							}
+							if (unit < resolved_imgs.size()) {
+								resolved_imgs.write[unit] = { tex, target, img_fmt };
+							}
+							if (auto_img_w == 0 && tex != 0 && tw > 0 && th > 0) {
+								auto_img_w = tw;
+								auto_img_h = th;
+								auto_img_d = MAX(1, td);
+							}
+						}
+					}
+
+					// Resolve built-in writable image formats on main context
+					auto resolve_rt_image_tex = [&](GLint p_loc, RID p_rid, GLuint &r_tid, GLenum &r_fmt) {
+						r_tid = 0;
+						r_fmt = GL_RGBA8;
+						if (p_loc < 0 || !p_rid.is_valid()) {
+							return;
+						}
+						RasterizerStorageGLES3::Texture *bt = storage->texture_owner.getornull(p_rid);
+						if (bt) bt = bt->get_ptr();
+						if (!bt || bt->tex_id == 0) {
+							return;
+						}
+						r_tid = bt->tex_id;
+						GLenum fmt = bt->gl_internal_format_cache;
+#ifdef GLES_OVER_GL
+						if (fmt == 0) {
+							GLint q = 0;
+							WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+							glBindTexture(GL_TEXTURE_2D, r_tid);
+							glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &q);
+							glBindTexture(GL_TEXTURE_2D, 0);
+							fmt = (GLenum)q;
+						}
+#endif
+						r_fmt = fmt ? _sanitize_raw_image_format(fmt, false) : GL_RGBA8;
+					};
+
+					RasterizerStorageGLES3::RenderTarget *rt = storage->frame.current_rt;
+					GLuint bi_scr_tex = 0, bi_diff_tex = 0, bi_spec_tex = 0, bi_norm_tex = 0, bi_sss_tex = 0, bi_cust_tex = 0, bi_sln_tex = 0;
+					GLenum bi_scr_fmt = GL_RGBA8, bi_diff_fmt = GL_RGBA8, bi_spec_fmt = GL_RGBA8, bi_norm_fmt = GL_RGBA8, bi_sss_fmt = GL_RGBA8, bi_cust_fmt = GL_RGBA8, bi_sln_fmt = GL_RGBA8;
+					if (rt) {
+						if (rcb.screen_image >= 0 && rt->effects.mip_maps[0].sizes.size() > 0) {
+							bi_scr_tex = rt->effects.mip_maps[0].color;
+#ifdef GLES_OVER_GL
+							if (bi_scr_tex != 0) {
+								GLint q = 0;
+								WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+								glBindTexture(GL_TEXTURE_2D, bi_scr_tex);
+								glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &q);
+								glBindTexture(GL_TEXTURE_2D, 0);
+								bi_scr_fmt = q ? _sanitize_raw_image_format((GLenum)q, false) : GL_RGBA8;
+							}
+#endif
+						}
+						if (rt->buffers.active) {
+							resolve_rt_image_tex(rcb.diffuse_image, rt->buffers.diffuse_texture, bi_diff_tex, bi_diff_fmt);
+							resolve_rt_image_tex(rcb.specular_image, rt->buffers.specular_texture, bi_spec_tex, bi_spec_fmt);
+							resolve_rt_image_tex(rcb.normal_image, rt->buffers.normal_texture, bi_norm_tex, bi_norm_fmt);
+							resolve_rt_image_tex(rcb.sss_image, rt->buffers.sss_texture, bi_sss_tex, bi_sss_fmt);
+							resolve_rt_image_tex(rcb.custom_image, rt->buffers.custom_texture, bi_cust_tex, bi_cust_fmt);
+							resolve_rt_image_tex(rcb.sln_image, rt->buffers.sln_texture, bi_sln_tex, bi_sln_fmt);
+						}
+					}
+
+					// Determine dispatch size & workgroup counts
+					int lx = MAX(1, rshader->raw_compute_local_size[0]);
+					int ly = MAX(1, rshader->raw_compute_local_size[1]);
+					int lz = MAX(1, rshader->raw_compute_local_size[2]);
+					int rt_w = rt ? MAX(1, rt->width) : 1;
+					int rt_h = rt ? MAX(1, rt->height) : 1;
+
+					int gx = 1, gy = 1, gz = 1;
+					int disp_w = 1, disp_h = 1, disp_d = 1;
+
+					const Map<StringName, Variant>::Element *V_groups = material->params.find("compute_groups");
+					const Map<StringName, Variant>::Element *V_size = material->params.find("compute_size");
+					if (V_groups && V_groups->get().get_type() == Variant::VECTOR3) {
+						Vector3 vg = V_groups->get();
+						gx = MAX(1, (int)vg.x);
+						gy = MAX(1, (int)vg.y);
+						gz = MAX(1, (int)vg.z);
+						disp_w = gx * lx;
+						disp_h = gy * ly;
+						disp_d = gz * lz;
+					} else if (V_size && V_size->get().get_type() == Variant::VECTOR3) {
+						Vector3 vs = V_size->get();
+						disp_w = MAX(1, (int)vs.x);
+						disp_h = MAX(1, (int)vs.y);
+						disp_d = MAX(1, (int)vs.z);
+						gx = (disp_w + lx - 1) / lx;
+						gy = (disp_h + ly - 1) / ly;
+						gz = (disp_d + lz - 1) / lz;
+					} else {
+						switch (rshader->raw_compute_dispatch_mode) {
+							case RasterizerStorageGLES3::Shader::COMPUTE_DISPATCH_GROUPS: {
+								gx = MAX(1, rshader->raw_compute_dispatch_dims[0]);
+								gy = MAX(1, rshader->raw_compute_dispatch_dims[1]);
+								gz = MAX(1, rshader->raw_compute_dispatch_dims[2]);
+								disp_w = gx * lx;
+								disp_h = gy * ly;
+								disp_d = gz * lz;
+							} break;
+							case RasterizerStorageGLES3::Shader::COMPUTE_DISPATCH_SIZE: {
+								disp_w = MAX(1, rshader->raw_compute_dispatch_dims[0]);
+								disp_h = MAX(1, rshader->raw_compute_dispatch_dims[1]);
+								disp_d = MAX(1, rshader->raw_compute_dispatch_dims[2]);
+								gx = (disp_w + lx - 1) / lx;
+								gy = (disp_h + ly - 1) / ly;
+								gz = (disp_d + lz - 1) / lz;
+							} break;
+							case RasterizerStorageGLES3::Shader::COMPUTE_DISPATCH_VIEWPORT: {
+								disp_w = rt_w;
+								disp_h = rt_h;
+								disp_d = 1;
+								gx = (disp_w + lx - 1) / lx;
+								gy = (disp_h + ly - 1) / ly;
+								gz = 1;
+							} break;
+							case RasterizerStorageGLES3::Shader::COMPUTE_DISPATCH_IMAGE:
+							case RasterizerStorageGLES3::Shader::COMPUTE_DISPATCH_AUTO: {
+								if (auto_img_w > 0 && auto_img_h > 0) {
+									disp_w = auto_img_w;
+									disp_h = auto_img_h;
+									disp_d = auto_img_d;
+								} else {
+									disp_w = rt_w;
+									disp_h = rt_h;
+									disp_d = 1;
+								}
+								gx = (disp_w + lx - 1) / lx;
+								gy = (disp_h + ly - 1) / ly;
+								gz = (disp_d + lz - 1) / lz;
+							} break;
+						}
+					}
+
+					{
+						SharedGL43Context::ScopedScope gl43;
+						if (gl43.is_active()) {
+							glUseProgram(rshader->raw_compute_program);
+
+							auto upload_ivec3_typed = [](GLint p_loc, GLenum p_type, int p_x, int p_y, int p_z) {
+								if (p_loc < 0) return;
+								if (p_type == GL_UNSIGNED_INT_VEC3) {
+									glUniform3ui(p_loc, (GLuint)p_x, (GLuint)p_y, (GLuint)p_z);
+								} else if (p_type == GL_FLOAT_VEC3) {
+									glUniform3f(p_loc, (GLfloat)p_x, (GLfloat)p_y, (GLfloat)p_z);
+								} else {
+									glUniform3i(p_loc, (GLint)p_x, (GLint)p_y, (GLint)p_z);
+								}
+							};
+
+							// Compute-exclusive built-ins
+							upload_ivec3_typed(rcb.dispatch_size, rcb.dispatch_size_type, disp_w, disp_h, disp_d);
+							upload_ivec3_typed(rcb.workgroup_count, rcb.workgroup_count_type, gx, gy, gz);
+							upload_ivec3_typed(rcb.local_size, rcb.local_size_type, lx, ly, lz);
+
+							if (rcb.total_invocations >= 0) {
+								uint64_t total_inv = (uint64_t)gx * (uint64_t)lx * (uint64_t)gy * (uint64_t)ly * (uint64_t)gz * (uint64_t)lz;
+								if (rcb.total_invocations_type == GL_UNSIGNED_INT) {
+									glUniform1ui(rcb.total_invocations, (GLuint)(total_inv & 0xFFFFFFFFULL));
+								} else if (rcb.total_invocations_type == GL_FLOAT) {
+									glUniform1f(rcb.total_invocations, (GLfloat)total_inv);
+								} else {
+									glUniform1i(rcb.total_invocations, (GLint)MIN(total_inv, (uint64_t)0x7FFFFFFFULL));
+								}
+							}
+							if (rcb.compute_pixel_size >= 0) {
+								glUniform2f(rcb.compute_pixel_size, 1.0f / MAX(1.0f, (float)disp_w), 1.0f / MAX(1.0f, (float)disp_h));
+							}
+							if (rcb.dispatch_count >= 0) {
+								if (rcb.dispatch_count_is_uint) {
+									glUniform1ui(rcb.dispatch_count, (GLuint)(cstate.dispatch_count & 0xFFFFFFFFULL));
+								} else {
+									glUniform1i(rcb.dispatch_count, (GLint)(cstate.dispatch_count & 0x7FFFFFFFULL));
+								}
+							}
+							if (rcb.is_first_dispatch >= 0) {
+								glUniform1i(rcb.is_first_dispatch, (cstate.dispatch_count == 0) ? 1 : 0);
+							}
+							if (rcb.random_seed >= 0) {
+								uint32_t seed = (uint32_t)(storage->frame.count ^ (cstate.dispatch_count * 0x9e3779b9u));
+								seed = (seed ^ 61u) ^ (seed >> 16);
+								seed = seed + (seed << 3);
+								seed = seed ^ (seed >> 4);
+								seed = seed * 0x27d4eb2du;
+								seed = seed ^ (seed >> 15);
+								if (rcb.random_seed_type == GL_UNSIGNED_INT) {
+									glUniform1ui(rcb.random_seed, (GLuint)seed);
+								} else if (rcb.random_seed_type == GL_FLOAT) {
+									glUniform1f(rcb.random_seed, (GLfloat)((double)seed / 4294967296.0));
+								} else {
+									glUniform1i(rcb.random_seed, (GLint)(seed & 0x7FFFFFFFu));
+								}
+							}
+
+							// Shared scene/camera/time/render-state built-ins
+							if (rcb.projection_matrix >= 0) upload_cm(rcb.projection_matrix, p_projection);
+							if (rcb.inv_projection_matrix >= 0) upload_cm(rcb.inv_projection_matrix, p_projection.inverse());
+							if (rcb.view_matrix >= 0) upload_xf(rcb.view_matrix, view_xf);
+							if (rcb.camera_matrix >= 0) upload_xf(rcb.camera_matrix, p_view_transform);
+							if (rcb.view_projection_matrix >= 0) upload_cm(rcb.view_projection_matrix, p_projection * CameraMatrix(view_xf));
+							if (rcb.inv_view_projection_matrix >= 0) upload_cm(rcb.inv_view_projection_matrix, (p_projection * CameraMatrix(view_xf)).inverse());
+							if (rcb.model_matrix >= 0) upload_xf(rcb.model_matrix, model_xf);
+							if (rcb.inv_model_matrix >= 0) upload_xf(rcb.inv_model_matrix, model_xf.affine_inverse());
+							if (rcb.modelview_matrix >= 0 || rcb.inv_modelview_matrix >= 0 || rcb.view_normal_matrix >= 0) {
+								Transform mv_xf = view_xf * model_xf;
+								if (rcb.modelview_matrix >= 0) upload_xf(rcb.modelview_matrix, mv_xf);
+								if (rcb.inv_modelview_matrix >= 0) upload_xf(rcb.inv_modelview_matrix, mv_xf.affine_inverse());
+								if (rcb.view_normal_matrix >= 0) upload_mat3(rcb.view_normal_matrix, mv_xf.basis.inverse().transposed());
+							}
+							if (rcb.mvp_matrix >= 0) upload_cm(rcb.mvp_matrix, p_projection * CameraMatrix(view_xf * model_xf));
+							if (rcb.normal_matrix >= 0) upload_mat3(rcb.normal_matrix, model_xf.basis.inverse().transposed());
+
+							if (rcb.camera_position >= 0) glUniform3f(rcb.camera_position, (float)p_view_transform.origin.x, (float)p_view_transform.origin.y, (float)p_view_transform.origin.z);
+							if (rcb.camera_direction >= 0) {
+								Vector3 fwd = -p_view_transform.basis.get_axis(2).normalized();
+								glUniform3f(rcb.camera_direction, (float)fwd.x, (float)fwd.y, (float)fwd.z);
+							}
+							if (rcb.camera_up >= 0) {
+								Vector3 up = p_view_transform.basis.get_axis(1).normalized();
+								glUniform3f(rcb.camera_up, (float)up.x, (float)up.y, (float)up.z);
+							}
+							if (rcb.camera_right >= 0) {
+								Vector3 right = p_view_transform.basis.get_axis(0).normalized();
+								glUniform3f(rcb.camera_right, (float)right.x, (float)right.y, (float)right.z);
+							}
+							if (rcb.object_position >= 0) glUniform3f(rcb.object_position, (float)model_xf.origin.x, (float)model_xf.origin.y, (float)model_xf.origin.z);
+							if (rcb.object_scale >= 0) {
+								Vector3 sc = model_xf.basis.get_scale();
+								glUniform3f(rcb.object_scale, (float)sc.x, (float)sc.y, (float)sc.z);
+							}
+							if (rcb.z_near >= 0) glUniform1f(rcb.z_near, p_projection.get_z_near());
+							if (rcb.z_far >= 0) glUniform1f(rcb.z_far, p_projection.get_z_far());
+							if (rcb.fov >= 0) glUniform1f(rcb.fov, p_projection.get_fov());
+							if (rcb.aspect >= 0) glUniform1f(rcb.aspect, p_projection.get_aspect());
+							if (rcb.is_orthogonal >= 0) glUniform1i(rcb.is_orthogonal, p_projection.is_orthogonal() ? 1 : 0);
+
+							if (rcb.time >= 0) glUniform1f(rcb.time, storage->frame.time[0]);
+							if (rcb.time_sin >= 0) glUniform1f(rcb.time_sin, Math::sin(storage->frame.time[0]));
+							if (rcb.time_cos >= 0) glUniform1f(rcb.time_cos, Math::cos(storage->frame.time[0]));
+							if (rcb.delta_time >= 0) glUniform1f(rcb.delta_time, s_raw_delta_time);
+							if (rcb.frame_count >= 0) {
+								if (rcb.frame_count_is_uint) glUniform1ui(rcb.frame_count, (GLuint)(storage->frame.count & 0xFFFFFFFFULL));
+								else glUniform1i(rcb.frame_count, (GLint)(storage->frame.count & 0x7FFFFFFFULL));
+							}
+							if (rcb.layer_mask >= 0) {
+								if (rcb.layer_mask_is_uint) glUniform1ui(rcb.layer_mask, (GLuint)e->instance->layer_mask);
+								else glUniform1i(rcb.layer_mask, (GLint)e->instance->layer_mask);
+							}
+							if (rcb.is_alpha_pass >= 0) glUniform1i(rcb.is_alpha_pass, p_alpha_pass ? 1 : 0);
+							if (rcb.is_reverse_cull >= 0) glUniform1i(rcb.is_reverse_cull, p_reverse_cull ? 1 : 0);
+							if (rcb.is_mirror >= 0) glUniform1i(rcb.is_mirror, (e->sort_key & RenderList::SORT_KEY_MIRROR_FLAG) ? 1 : 0);
+
+							GLint max_tex_units = 16;
+							GLint max_img_units = 8;
+							glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &max_tex_units);
+							glGetIntegerv(GL_MAX_IMAGE_UNITS, &max_img_units);
+
+							int builtin_tex_unit = rshader->raw_compute_sampler_count;
+							int builtin_img_unit = rshader->raw_compute_image_count;
+							int max_used_tex_unit = rshader->raw_compute_sampler_count;
+							int max_used_img_unit = rshader->raw_compute_image_count;
+
+							if (rt) {
+								if (rcb.viewport_size >= 0) glUniform2f(rcb.viewport_size, (float)rt->width, (float)rt->height);
+								if (rcb.screen_pixel_size >= 0) glUniform2f(rcb.screen_pixel_size, 1.0f / MAX(1.0f, (float)rt->width), 1.0f / MAX(1.0f, (float)rt->height));
+								if (rcb.is_hdr >= 0) glUniform1i(rcb.is_hdr, rt->flags[RasterizerStorage::RENDER_TARGET_HDR] ? 1 : 0);
+								if (rcb.output_is_srgb >= 0) glUniform1i(rcb.output_is_srgb, !rt->flags[RasterizerStorage::RENDER_TARGET_KEEP_3D_LINEAR] ? 1 : 0);
+
+								auto bind_comp_builtin_tex_id = [&](GLint p_loc, GLuint p_tex_id) {
+									if (p_loc >= 0 && builtin_tex_unit < max_tex_units) {
+										glActiveTexture(GL_TEXTURE0 + builtin_tex_unit);
+										glBindTexture(GL_TEXTURE_2D, p_tex_id ? p_tex_id : storage->resources.white_tex);
+										glUniform1i(p_loc, builtin_tex_unit);
+										builtin_tex_unit++;
+										max_used_tex_unit = MAX(max_used_tex_unit, builtin_tex_unit);
+									}
+								};
+								auto bind_comp_builtin_tex_rid = [&](GLint p_loc, RID p_rid) {
+									if (p_loc >= 0) {
+										GLuint tid = 0;
+										if (p_rid.is_valid()) {
+											RasterizerStorageGLES3::Texture *bt = storage->texture_owner.getornull(p_rid);
+											if (bt) bt = bt->get_ptr();
+											if (bt) tid = bt->tex_id;
+										}
+										bind_comp_builtin_tex_id(p_loc, tid);
+									}
+								};
+
+								GLuint scr_tex = (rt->effects.mip_maps[0].sizes.size() > 0) ? rt->effects.mip_maps[0].color : 0;
+								bind_comp_builtin_tex_id(rcb.screen_texture, scr_tex);
+								bind_comp_builtin_tex_id(rcb.depth_texture, rt->depth);
+								bind_comp_builtin_tex_rid(rcb.diffuse_texture, rt->buffers.diffuse_texture);
+								bind_comp_builtin_tex_rid(rcb.specular_texture, rt->buffers.specular_texture);
+								bind_comp_builtin_tex_rid(rcb.normal_texture, rt->buffers.normal_texture);
+								bind_comp_builtin_tex_rid(rcb.sss_texture, rt->buffers.sss_texture);
+								bind_comp_builtin_tex_rid(rcb.custom_texture, rt->buffers.custom_texture);
+								bind_comp_builtin_tex_rid(rcb.sln_texture, rt->buffers.sln_texture);
+
+								auto bind_comp_builtin_img = [&](GLint p_loc, GLuint p_tid, GLenum p_fmt) {
+									if (p_loc >= 0 && builtin_img_unit < max_img_units) {
+										if (p_tid != 0 && p_fmt != 0) {
+											SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)builtin_img_unit, p_tid, 0, false, 0, GL_READ_WRITE, p_fmt);
+										} else {
+											SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)builtin_img_unit, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+										}
+										glUniform1i(p_loc, builtin_img_unit);
+										builtin_img_unit++;
+										max_used_img_unit = MAX(max_used_img_unit, builtin_img_unit);
+									}
+								};
+								bind_comp_builtin_img(rcb.screen_image, bi_scr_tex, bi_scr_fmt);
+								bind_comp_builtin_img(rcb.diffuse_image, bi_diff_tex, bi_diff_fmt);
+								bind_comp_builtin_img(rcb.specular_image, bi_spec_tex, bi_spec_fmt);
+								bind_comp_builtin_img(rcb.normal_image, bi_norm_tex, bi_norm_fmt);
+								bind_comp_builtin_img(rcb.sss_image, bi_sss_tex, bi_sss_fmt);
+								bind_comp_builtin_img(rcb.custom_image, bi_cust_tex, bi_cust_fmt);
+								bind_comp_builtin_img(rcb.sln_image, bi_sln_tex, bi_sln_fmt);
+							}
+
+							// Bind user image* uniforms
+							for (int ui = 0; ui < rcu_count; ui++) {
+								const RasterizerStorageGLES3::Shader::RawUniform &ru = rcu_ptr[ui];
+								if (ru.img_unit < 0) continue;
+								if (ru.is_array) {
+									Vector<GLint> units;
+									units.resize(ru.array_size);
+									GLint *uptr = units.ptrw();
+									for (int k = 0; k < ru.array_size; k++) {
+										int unit = ru.img_unit + k;
+										uptr[k] = unit;
+										if (unit < max_img_units && unit < resolved_imgs.size()) {
+											const ResolvedComputeImg &ri = resolved_imgs[unit];
+											if (ri.tex != 0 && ri.img_fmt != 0) {
+												bool layered = (ri.target == GL_TEXTURE_3D || ri.target == GL_TEXTURE_2D_ARRAY || ri.target == GL_TEXTURE_CUBE_MAP || ri.target == GL_TEXTURE_CUBE_MAP_ARRAY);
+												SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)unit, ri.tex, 0, layered, 0, GL_READ_WRITE, ri.img_fmt);
+											} else {
+												SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)unit, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+											}
+										}
+									}
+									glUniform1iv(ru.location, ru.array_size, uptr);
+								} else {
+									int unit = ru.img_unit;
+									if (unit < max_img_units && unit < resolved_imgs.size()) {
+										const ResolvedComputeImg &ri = resolved_imgs[unit];
+										if (ri.tex != 0 && ri.img_fmt != 0) {
+											bool layered = (ri.target == GL_TEXTURE_3D || ri.target == GL_TEXTURE_2D_ARRAY || ri.target == GL_TEXTURE_CUBE_MAP || ri.target == GL_TEXTURE_CUBE_MAP_ARRAY);
+											SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)unit, ri.tex, 0, layered, 0, GL_READ_WRITE, ri.img_fmt);
+										} else {
+											SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)unit, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+										}
+									}
+									glUniform1i(ru.location, unit);
+								}
+							}
+
+							// Bind user sampler* and scalar/vector/matrix uniforms
+							for (int ui = 0; ui < rcu_count; ui++) {
+								const RasterizerStorageGLES3::Shader::RawUniform &ru = rcu_ptr[ui];
+								if (ru.img_unit >= 0) continue;
+								if (ru.tex_unit >= 0) {
+									GLenum default_target = GL_TEXTURE_2D;
+									switch (ru.gl_type) {
+										case GL_SAMPLER_3D: case GL_INT_SAMPLER_3D: case GL_UNSIGNED_INT_SAMPLER_3D: default_target = GL_TEXTURE_3D; break;
+										case GL_SAMPLER_CUBE: case GL_SAMPLER_CUBE_SHADOW: case GL_INT_SAMPLER_CUBE: case GL_UNSIGNED_INT_SAMPLER_CUBE: default_target = GL_TEXTURE_CUBE_MAP; break;
+										case GL_SAMPLER_2D_ARRAY: case GL_SAMPLER_2D_ARRAY_SHADOW: case GL_INT_SAMPLER_2D_ARRAY: case GL_UNSIGNED_INT_SAMPLER_2D_ARRAY:
+										case GL_SAMPLER_2D_MULTISAMPLE_ARRAY: case GL_INT_SAMPLER_2D_MULTISAMPLE_ARRAY: case GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE_ARRAY: default_target = GL_TEXTURE_2D_ARRAY; break;
+										case GL_SAMPLER_CUBE_MAP_ARRAY: case GL_SAMPLER_CUBE_MAP_ARRAY_SHADOW: case GL_INT_SAMPLER_CUBE_MAP_ARRAY: case GL_UNSIGNED_INT_SAMPLER_CUBE_MAP_ARRAY: default_target = GL_TEXTURE_CUBE_MAP_ARRAY; break;
+										case GL_SAMPLER_1D: case GL_SAMPLER_1D_SHADOW: case GL_INT_SAMPLER_1D: case GL_UNSIGNED_INT_SAMPLER_1D: default_target = GL_TEXTURE_1D; break;
+										case GL_SAMPLER_1D_ARRAY: case GL_SAMPLER_1D_ARRAY_SHADOW: case GL_INT_SAMPLER_1D_ARRAY: case GL_UNSIGNED_INT_SAMPLER_1D_ARRAY: default_target = GL_TEXTURE_1D_ARRAY; break;
+										case GL_SAMPLER_2D_RECT: case GL_SAMPLER_2D_RECT_SHADOW: default_target = GL_TEXTURE_RECTANGLE; break;
+										case GL_SAMPLER_2D_MULTISAMPLE: case GL_INT_SAMPLER_2D_MULTISAMPLE: case GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE: default_target = GL_TEXTURE_2D_MULTISAMPLE; break;
+										default: default_target = GL_TEXTURE_2D; break;
+									}
+									if (ru.is_array) {
+										Vector<GLint> units;
+										units.resize(ru.array_size);
+										GLint *uptr = units.ptrw();
+										for (int k = 0; k < ru.array_size; k++) {
+											int unit = ru.tex_unit + k;
+											uptr[k] = unit;
+											if (unit < max_tex_units) {
+												glActiveTexture(GL_TEXTURE0 + unit);
+												GLenum target = default_target;
+												GLuint tex = 0;
+												GLenum int_fmt = 0;
+												bool d_comp = false, d_dyn = false;
+												uint32_t d_id = 0, d_ver = 0;
+												int d_w = 0, d_h = 0, d_d = 1;
+												resolve_raw_tex_ex(ru.tex_slot + k, default_target, tex, target, int_fmt, d_comp, d_id, d_ver, d_w, d_h, d_d, d_dyn);
+												if (tex == 0 && default_target == GL_TEXTURE_2D) tex = storage->resources.white_tex;
+												glBindTexture(target, tex);
+											}
+										}
+										glUniform1iv(ru.location, ru.array_size, uptr);
+									} else {
+										if (ru.tex_unit < max_tex_units) {
+											glActiveTexture(GL_TEXTURE0 + ru.tex_unit);
+											GLenum target = default_target;
+											GLuint tex = 0;
+											GLenum int_fmt = 0;
+											bool d_comp = false, d_dyn = false;
+											uint32_t d_id = 0, d_ver = 0;
+											int d_w = 0, d_h = 0, d_d = 1;
+											resolve_raw_tex_ex(ru.tex_slot, default_target, tex, target, int_fmt, d_comp, d_id, d_ver, d_w, d_h, d_d, d_dyn);
+											if (tex == 0 && default_target == GL_TEXTURE_2D) tex = storage->resources.white_tex;
+											glBindTexture(target, tex);
+										}
+										glUniform1i(ru.location, ru.tex_unit);
+									}
+									continue;
+								}
+
+								const Map<StringName, Variant>::Element *V = material->params.find(ru.name);
+								const Variant &val = V ? V->get() : ru.default_value;
+								if (val.get_type() == Variant::NIL) continue;
+								upload_scalar_vec_mat_uniform(ru, val);
+							}
+
+							// Bind SSBOs: GL43Server RIDs passed by block name, or std430-packed Inspector member properties
+							Vector<int> bound_ssbo_slots;
+							for (int bi = 0; bi < rshader->raw_compute_ssbos.size(); bi++) {
+								const RasterizerStorageGLES3::Shader::RawComputeSSBO &sb = rshader->raw_compute_ssbos[bi];
+								const Map<StringName, Variant>::Element *BV = material->params.find(sb.name);
+								if (BV && BV->get().get_type() == Variant::_RID) {
+									if (GL43Server::get_singleton()) {
+										uint32_t buf_id = 0, buf_target = 0;
+										if (GL43Server::get_singleton()->resolve_own_buffer(BV->get(), buf_id, buf_target)) {
+											glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)sb.binding, (GLuint)buf_id);
+											bound_ssbo_slots.push_back(sb.binding);
+										}
+									}
+									continue;
+								}
+
+								int req_size = MAX(4, sb.buffer_data_size);
+								auto get_elem_count = [](const Variant &p_v) -> int {
+									switch (p_v.get_type()) {
+										case Variant::POOL_INT_ARRAY: return PoolIntArray(p_v).size();
+										case Variant::POOL_REAL_ARRAY: return PoolRealArray(p_v).size();
+										case Variant::POOL_VECTOR2_ARRAY: return PoolVector2Array(p_v).size();
+										case Variant::POOL_VECTOR3_ARRAY: return PoolVector3Array(p_v).size();
+										case Variant::POOL_COLOR_ARRAY: return PoolColorArray(p_v).size();
+										case Variant::POOL_BYTE_ARRAY: return PoolByteArray(p_v).size();
+										case Variant::ARRAY: return Array(p_v).size();
+										default: return 0;
+									}
+								};
+
+								for (int vi = 0; vi < sb.variables.size(); vi++) {
+									const RasterizerStorageGLES3::Shader::RawComputeSSBO::Variable &sv = sb.variables[vi];
+									if (!sv.is_array) {
+										continue;
+									}
+									const Map<StringName, Variant>::Element *PV = material->params.find(sv.param_name);
+									if (!PV) {
+										continue;
+									}
+									int count = get_elem_count(PV->get());
+									int stride = (sv.top_level_array_stride > 0) ? sv.top_level_array_stride : MAX(4, sv.array_stride);
+									if (!sv.is_unsized_array) {
+										count = MIN(count, sv.array_size);
+									}
+									req_size = MAX(req_size, sv.offset + count * stride);
+								}
+
+								Vector<uint8_t> buf;
+								buf.resize(req_size);
+								uint8_t *dst = buf.ptrw();
+								memset(dst, 0, req_size);
+
+								auto write_scalar_or_vec = [&](GLenum p_gl_type, int p_offset, int p_mat_stride, const Variant &p_val) {
+									if (p_offset < 0 || p_offset + 4 > req_size) {
+										return;
+									}
+									switch (p_gl_type) {
+										case GL_BOOL:
+										case GL_BOOL_VEC2:
+										case GL_BOOL_VEC3:
+										case GL_BOOL_VEC4: {
+											int comps = (p_gl_type == GL_BOOL) ? 1 : (p_gl_type - GL_BOOL_VEC2 + 2);
+											int32_t iv[4] = { 0, 0, 0, 0 };
+											extract_ints_shared(p_val, comps, iv, true);
+											int bytes_n = MIN(comps * 4, req_size - p_offset);
+											memcpy(dst + p_offset, iv, bytes_n);
+										} break;
+										case GL_INT:
+										case GL_INT_VEC2:
+										case GL_INT_VEC3:
+										case GL_INT_VEC4: {
+											int comps = (p_gl_type == GL_INT) ? 1 : (p_gl_type - GL_INT_VEC2 + 2);
+											int32_t iv[4] = { 0, 0, 0, 0 };
+											extract_ints_shared(p_val, comps, iv, false);
+											int bytes_n = MIN(comps * 4, req_size - p_offset);
+											memcpy(dst + p_offset, iv, bytes_n);
+										} break;
+										case GL_UNSIGNED_INT:
+										case GL_UNSIGNED_INT_VEC2:
+										case GL_UNSIGNED_INT_VEC3:
+										case GL_UNSIGNED_INT_VEC4: {
+											int comps = (p_gl_type == GL_UNSIGNED_INT) ? 1 : (p_gl_type - GL_UNSIGNED_INT_VEC2 + 2);
+											uint32_t uv[4] = { 0, 0, 0, 0 };
+											extract_uints_shared(p_val, comps, uv);
+											int bytes_n = MIN(comps * 4, req_size - p_offset);
+											memcpy(dst + p_offset, uv, bytes_n);
+										} break;
+										case GL_FLOAT:
+										case GL_FLOAT_VEC2:
+										case GL_FLOAT_VEC3:
+										case GL_FLOAT_VEC4:
+										case GL_DOUBLE:
+										case GL_DOUBLE_VEC2:
+										case GL_DOUBLE_VEC3:
+										case GL_DOUBLE_VEC4: {
+											int comps = 1;
+											if (p_gl_type == GL_FLOAT_VEC2 || p_gl_type == GL_DOUBLE_VEC2) comps = 2;
+											else if (p_gl_type == GL_FLOAT_VEC3 || p_gl_type == GL_DOUBLE_VEC3) comps = 3;
+											else if (p_gl_type == GL_FLOAT_VEC4 || p_gl_type == GL_DOUBLE_VEC4) comps = 4;
+											double dv[4] = { 0, 0, 0, 0 };
+											extract_floats_shared(p_val, comps, dv, true);
+											float fv[4] = { (float)dv[0], (float)dv[1], (float)dv[2], (float)dv[3] };
+											int bytes_n = MIN(comps * 4, req_size - p_offset);
+											memcpy(dst + p_offset, fv, bytes_n);
+										} break;
+										case GL_FLOAT_MAT2:
+										case GL_FLOAT_MAT3:
+										case GL_FLOAT_MAT4:
+										case GL_FLOAT_MAT3x2:
+										case GL_FLOAT_MAT4x3: {
+											int cols = 4, rows = 4;
+											if (p_gl_type == GL_FLOAT_MAT2) { cols = 2; rows = 2; }
+											else if (p_gl_type == GL_FLOAT_MAT3) { cols = 3; rows = 3; }
+											else if (p_gl_type == GL_FLOAT_MAT3x2) { cols = 3; rows = 2; }
+											else if (p_gl_type == GL_FLOAT_MAT4x3) { cols = 4; rows = 3; }
+											double dm[16] = {};
+											extract_matrix_shared(p_val, cols, rows, dm);
+											int col_stride = (p_mat_stride > 0) ? p_mat_stride : 16;
+											for (int c = 0; c < cols; c++) {
+												int coff = p_offset + c * col_stride;
+												if (coff >= req_size) break;
+												float col_f[4] = { 0, 0, 0, 0 };
+												for (int r = 0; r < rows; r++) col_f[r] = (float)dm[c * rows + r];
+												int bytes_n = MIN(rows * 4, req_size - coff);
+												memcpy(dst + coff, col_f, bytes_n);
+											}
+										} break;
+										default:
+											break;
+									}
+								};
+
+								for (int vi = 0; vi < sb.variables.size(); vi++) {
+									const RasterizerStorageGLES3::Shader::RawComputeSSBO::Variable &sv = sb.variables[vi];
+									const Map<StringName, Variant>::Element *PV = material->params.find(sv.param_name);
+									if (!PV) {
+										continue;
+									}
+									const Variant &val = PV->get();
+									if (!sv.is_array) {
+										write_scalar_or_vec(sv.gl_type, sv.offset, sv.matrix_stride, val);
+									} else {
+										int stride = (sv.top_level_array_stride > 0) ? sv.top_level_array_stride : MAX(4, sv.array_stride);
+										int count = get_elem_count(val);
+										if (!sv.is_unsized_array) {
+											count = MIN(count, sv.array_size);
+										}
+
+										if (val.get_type() == Variant::POOL_INT_ARRAY) {
+											PoolIntArray pa = val;
+											PoolIntArray::Read r = pa.read();
+											for (int k = 0; k < count; k++) write_scalar_or_vec(sv.gl_type, sv.offset + k * stride, sv.matrix_stride, r[k]);
+										} else if (val.get_type() == Variant::POOL_REAL_ARRAY) {
+											PoolRealArray pa = val;
+											PoolRealArray::Read r = pa.read();
+											for (int k = 0; k < count; k++) write_scalar_or_vec(sv.gl_type, sv.offset + k * stride, sv.matrix_stride, r[k]);
+										} else if (val.get_type() == Variant::POOL_VECTOR2_ARRAY) {
+											PoolVector2Array pa = val;
+											PoolVector2Array::Read r = pa.read();
+											for (int k = 0; k < count; k++) write_scalar_or_vec(sv.gl_type, sv.offset + k * stride, sv.matrix_stride, r[k]);
+										} else if (val.get_type() == Variant::POOL_VECTOR3_ARRAY) {
+											PoolVector3Array pa = val;
+											PoolVector3Array::Read r = pa.read();
+											for (int k = 0; k < count; k++) write_scalar_or_vec(sv.gl_type, sv.offset + k * stride, sv.matrix_stride, r[k]);
+										} else if (val.get_type() == Variant::POOL_COLOR_ARRAY) {
+											PoolColorArray pa = val;
+											PoolColorArray::Read r = pa.read();
+											for (int k = 0; k < count; k++) write_scalar_or_vec(sv.gl_type, sv.offset + k * stride, sv.matrix_stride, r[k]);
+										} else if (val.get_type() == Variant::ARRAY) {
+											Array arr = val;
+											if (sv.is_unsized_array && sv.top_level_array_stride > 0 && sv.array_size > 1) {
+												int inner_stride = MAX(4, sv.array_stride);
+												for (int k = 0; k < count; k++) {
+													const Variant &elem = arr[k];
+													if (elem.get_type() == Variant::ARRAY) {
+														Array inner = elem;
+														int inner_cnt = MIN(inner.size(), sv.array_size);
+														for (int m = 0; m < inner_cnt; m++) {
+															write_scalar_or_vec(sv.gl_type, sv.offset + k * stride + m * inner_stride, sv.matrix_stride, inner[m]);
+														}
+													} else if (elem.get_type() == Variant::POOL_REAL_ARRAY) {
+														PoolRealArray inner = elem;
+														int inner_cnt = MIN(inner.size(), sv.array_size);
+														PoolRealArray::Read ir = inner.read();
+														for (int m = 0; m < inner_cnt; m++) {
+															write_scalar_or_vec(sv.gl_type, sv.offset + k * stride + m * inner_stride, sv.matrix_stride, ir[m]);
+														}
+													} else if (elem.get_type() == Variant::POOL_INT_ARRAY) {
+														PoolIntArray inner = elem;
+														int inner_cnt = MIN(inner.size(), sv.array_size);
+														PoolIntArray::Read ir = inner.read();
+														for (int m = 0; m < inner_cnt; m++) {
+															write_scalar_or_vec(sv.gl_type, sv.offset + k * stride + m * inner_stride, sv.matrix_stride, ir[m]);
+														}
+													} else {
+														write_scalar_or_vec(sv.gl_type, sv.offset + k * stride, sv.matrix_stride, elem);
+													}
+												}
+											} else {
+												for (int k = 0; k < count; k++) write_scalar_or_vec(sv.gl_type, sv.offset + k * stride, sv.matrix_stride, arr[k]);
+											}
+										}
+									}
+								}
+
+								uint32_t h = hash_djb2_buffer(buf.ptr(), buf.size());
+								RawComputeMaterialState::AutoSSBO &assbo = cstate.auto_ssbos[sb.name];
+								if (assbo.buffer == 0) {
+									glGenBuffers(1, &assbo.buffer);
+								}
+								if (assbo.size_bytes != buf.size() || assbo.data_hash != h) {
+									glBindBuffer(GL_SHADER_STORAGE_BUFFER, assbo.buffer);
+									if (assbo.size_bytes == buf.size()) {
+										glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, buf.size(), buf.ptr());
+									} else {
+										glBufferData(GL_SHADER_STORAGE_BUFFER, buf.size(), buf.ptr(), GL_DYNAMIC_DRAW);
+										assbo.size_bytes = buf.size();
+									}
+									glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+									assbo.data_hash = h;
+								}
+								glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)sb.binding, assbo.buffer);
+								bound_ssbo_slots.push_back(sb.binding);
+							}
+
+							SharedGL43Context::get_singleton()->dispatch_compute((uint32_t)gx, (uint32_t)gy, (uint32_t)gz);
+							SharedGL43Context::get_singleton()->memory_barrier(
+									GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+
+							for (int bi = 0; bi < bound_ssbo_slots.size(); bi++) {
+								glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)bound_ssbo_slots[bi], 0);
+							}
+							for (int iu = 0; iu < MIN(max_used_img_unit, (int)max_img_units); iu++) {
+								SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)iu, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+							}
+							for (int tu = 0; tu < MIN(max_used_tex_unit, (int)max_tex_units); tu++) {
+								glActiveTexture(GL_TEXTURE0 + tu);
+								glBindTexture(GL_TEXTURE_2D, 0);
+								glBindTexture(GL_TEXTURE_3D, 0);
+								glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+							}
+							glActiveTexture(GL_TEXTURE0);
+							glUseProgram(0);
+							cstate.dispatch_count++;
+						}
+					}
+
+					// If this is a compute-only shader that modified u_screen_image, copy it back into the active framebuffer
+					if (rshader->raw_program == 0 && rcb.screen_image >= 0 && rt && rt->buffers.active && rt->effects.mip_maps[0].sizes.size() > 0) {
+						glDisable(GL_BLEND);
+						glDepthMask(GL_FALSE);
+						glDisable(GL_DEPTH_TEST);
+						glDisable(GL_CULL_FACE);
+						state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::SIMPLE_COPY, true);
+						state.effect_blur_shader.bind();
+						state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::LOD, float(0));
+						glBindFramebuffer(GL_FRAMEBUFFER, rt->buffers.fbo);
+						GLuint db = GL_COLOR_ATTACHMENT0;
+						glDrawBuffers(1, &db);
+						glViewport(0, 0, rt->width, rt->height);
+						WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+						glBindTexture(GL_TEXTURE_2D, rt->effects.mip_maps[0].color);
+						_copy_screen(true);
+						state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::SIMPLE_COPY, false);
+						if (ShaderGLES3::get_active()) {
+							ShaderGLES3::get_active()->unbind();
+						}
+						if (p_alpha_pass) {
+							glEnable(GL_BLEND);
+						}
+						state.current_depth_test = false;
+						state.current_depth_draw = -1;
+						current_blend_mode = -1;
+					}
+				}
+			}
+
+			// Compute-only GLSLShader: nothing to rasterize
+			if (rshader->raw_program == 0) {
 				if (ShaderGLES3::get_active()) {
 					ShaderGLES3::get_active()->unbind();
 				}
@@ -2119,235 +3961,898 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 
 			_set_cull(e->sort_key & RenderList::SORT_KEY_MIRROR_FLAG, e->sort_key & RenderList::SORT_KEY_CULL_DISABLED_FLAG, p_reverse_cull);
 
-			RasterizerStorageGLES3::Shader *rshader = material->shader;
 			glUseProgram(rshader->raw_program);
 
-			auto upload_cm = [](GLint p_loc, const CameraMatrix &p_cm) {
-				float m[16];
-				for (int c = 0; c < 4; c++) {
-					for (int r = 0; r < 4; r++) {
-						m[c * 4 + r] = (float)p_cm.matrix[c][r];
-					}
-				}
-				glUniformMatrix4fv(p_loc, 1, GL_FALSE, m);
-			};
-			auto upload_xf = [](GLint p_loc, const Transform &p_t) {
-				float m[16] = {
-					(float)p_t.basis.elements[0][0], (float)p_t.basis.elements[1][0], (float)p_t.basis.elements[2][0], 0.0f,
-					(float)p_t.basis.elements[0][1], (float)p_t.basis.elements[1][1], (float)p_t.basis.elements[2][1], 0.0f,
-					(float)p_t.basis.elements[0][2], (float)p_t.basis.elements[1][2], (float)p_t.basis.elements[2][2], 0.0f,
-					(float)p_t.origin.x, (float)p_t.origin.y, (float)p_t.origin.z, 1.0f
-				};
-				glUniformMatrix4fv(p_loc, 1, GL_FALSE, m);
-			};
-
-			Transform view_xf = p_view_transform.affine_inverse();
 			const RasterizerStorageGLES3::Shader::RawBuiltins &rb = rshader->raw_builtins;
+
 			if (rb.projection_matrix >= 0) upload_cm(rb.projection_matrix, p_projection);
 			if (rb.inv_projection_matrix >= 0) upload_cm(rb.inv_projection_matrix, p_projection.inverse());
 			if (rb.view_matrix >= 0) upload_xf(rb.view_matrix, view_xf);
 			if (rb.camera_matrix >= 0) upload_xf(rb.camera_matrix, p_view_transform);
-			if (rb.model_matrix >= 0) upload_xf(rb.model_matrix, e->instance->transform);
+			if (rb.view_projection_matrix >= 0) {
+				upload_cm(rb.view_projection_matrix, p_projection * CameraMatrix(view_xf));
+			}
+			if (rb.inv_view_projection_matrix >= 0) {
+				upload_cm(rb.inv_view_projection_matrix, (p_projection * CameraMatrix(view_xf)).inverse());
+			}
+			if (rb.model_matrix >= 0) upload_xf(rb.model_matrix, model_xf);
+			if (rb.inv_model_matrix >= 0) upload_xf(rb.inv_model_matrix, model_xf.affine_inverse());
+			if (rb.modelview_matrix >= 0 || rb.inv_modelview_matrix >= 0 || rb.view_normal_matrix >= 0) {
+				Transform mv_xf = view_xf * model_xf;
+				if (rb.modelview_matrix >= 0) upload_xf(rb.modelview_matrix, mv_xf);
+				if (rb.inv_modelview_matrix >= 0) upload_xf(rb.inv_modelview_matrix, mv_xf.affine_inverse());
+				if (rb.view_normal_matrix >= 0) upload_mat3(rb.view_normal_matrix, mv_xf.basis.inverse().transposed());
+			}
 			if (rb.mvp_matrix >= 0) {
-				CameraMatrix mvp = p_projection * CameraMatrix(view_xf * e->instance->transform);
+				CameraMatrix mvp = p_projection * CameraMatrix(view_xf * model_xf);
 				upload_cm(rb.mvp_matrix, mvp);
 			}
 			if (rb.normal_matrix >= 0) {
-				Basis nb = e->instance->transform.basis.inverse().transposed();
-				float nm[9] = {
-					(float)nb.elements[0][0], (float)nb.elements[1][0], (float)nb.elements[2][0],
-					(float)nb.elements[0][1], (float)nb.elements[1][1], (float)nb.elements[2][1],
-					(float)nb.elements[0][2], (float)nb.elements[1][2], (float)nb.elements[2][2]
-				};
-				glUniformMatrix3fv(rb.normal_matrix, 1, GL_FALSE, nm);
+				upload_mat3(rb.normal_matrix, model_xf.basis.inverse().transposed());
 			}
+
 			if (rb.camera_position >= 0) {
 				glUniform3f(rb.camera_position, (float)p_view_transform.origin.x, (float)p_view_transform.origin.y, (float)p_view_transform.origin.z);
 			}
-			if (rb.time >= 0) {
-				glUniform1f(rb.time, storage->frame.time[0]);
+			if (rb.camera_direction >= 0) {
+				Vector3 fwd = -p_view_transform.basis.get_axis(2).normalized();
+				glUniform3f(rb.camera_direction, (float)fwd.x, (float)fwd.y, (float)fwd.z);
 			}
-			if (rb.viewport_size >= 0 && storage->frame.current_rt) {
-				glUniform2f(rb.viewport_size, (float)storage->frame.current_rt->width, (float)storage->frame.current_rt->height);
+			if (rb.camera_up >= 0) {
+				Vector3 up = p_view_transform.basis.get_axis(1).normalized();
+				glUniform3f(rb.camera_up, (float)up.x, (float)up.y, (float)up.z);
 			}
+			if (rb.camera_right >= 0) {
+				Vector3 right = p_view_transform.basis.get_axis(0).normalized();
+				glUniform3f(rb.camera_right, (float)right.x, (float)right.y, (float)right.z);
+			}
+			if (rb.object_position >= 0) {
+				glUniform3f(rb.object_position, (float)model_xf.origin.x, (float)model_xf.origin.y, (float)model_xf.origin.z);
+			}
+			if (rb.object_scale >= 0) {
+				Vector3 sc = model_xf.basis.get_scale();
+				glUniform3f(rb.object_scale, (float)sc.x, (float)sc.y, (float)sc.z);
+			}
+			if (rb.z_near >= 0) glUniform1f(rb.z_near, p_projection.get_z_near());
+			if (rb.z_far >= 0) glUniform1f(rb.z_far, p_projection.get_z_far());
+			if (rb.fov >= 0) glUniform1f(rb.fov, p_projection.get_fov());
+			if (rb.aspect >= 0) glUniform1f(rb.aspect, p_projection.get_aspect());
+			if (rb.is_orthogonal >= 0) glUniform1i(rb.is_orthogonal, p_projection.is_orthogonal() ? 1 : 0);
+
+			if (rb.time >= 0) glUniform1f(rb.time, storage->frame.time[0]);
+			if (rb.time_sin >= 0) glUniform1f(rb.time_sin, Math::sin(storage->frame.time[0]));
+			if (rb.time_cos >= 0) glUniform1f(rb.time_cos, Math::cos(storage->frame.time[0]));
+			if (rb.delta_time >= 0) {
+				if (storage->frame.count != s_raw_last_frame) {
+					uint64_t now = OS::get_singleton()->get_ticks_usec();
+					s_raw_delta_time = (s_raw_last_usec != 0 && now >= s_raw_last_usec) ? (float)((now - s_raw_last_usec) / 1000000.0) : 0.0f;
+					s_raw_last_usec = now;
+					s_raw_last_frame = storage->frame.count;
+				}
+				glUniform1f(rb.delta_time, s_raw_delta_time);
+			}
+			if (rb.frame_count >= 0) {
+				if (rb.frame_count_is_uint) {
+					glUniform1ui(rb.frame_count, (GLuint)(storage->frame.count & 0xFFFFFFFFULL));
+				} else {
+					glUniform1i(rb.frame_count, (GLint)(storage->frame.count & 0x7FFFFFFFULL));
+				}
+			}
+
+			if (rb.layer_mask >= 0) {
+				if (rb.layer_mask_is_uint) {
+					glUniform1ui(rb.layer_mask, (GLuint)e->instance->layer_mask);
+				} else {
+					glUniform1i(rb.layer_mask, (GLint)e->instance->layer_mask);
+				}
+			}
+			if (rb.is_alpha_pass >= 0) glUniform1i(rb.is_alpha_pass, p_alpha_pass ? 1 : 0);
+			if (rb.is_reverse_cull >= 0) glUniform1i(rb.is_reverse_cull, p_reverse_cull ? 1 : 0);
+			if (rb.is_mirror >= 0) glUniform1i(rb.is_mirror, (e->sort_key & RenderList::SORT_KEY_MIRROR_FLAG) ? 1 : 0);
+
+			if (storage->frame.current_rt) {
+				RasterizerStorageGLES3::RenderTarget *rt = storage->frame.current_rt;
+				if (rb.viewport_size >= 0) {
+					glUniform2f(rb.viewport_size, (float)rt->width, (float)rt->height);
+				}
+				if (rb.screen_pixel_size >= 0) {
+					glUniform2f(rb.screen_pixel_size, 1.0f / MAX(1.0f, (float)rt->width), 1.0f / MAX(1.0f, (float)rt->height));
+				}
+				if (rb.is_hdr >= 0) {
+					glUniform1i(rb.is_hdr, rt->flags[RasterizerStorage::RENDER_TARGET_HDR] ? 1 : 0);
+				}
+				if (rb.output_is_srgb >= 0) {
+					glUniform1i(rb.output_is_srgb, !rt->flags[RasterizerStorage::RENDER_TARGET_KEEP_3D_LINEAR] ? 1 : 0);
+				}
+
+				int builtin_tex_unit = rshader->raw_sampler_count;
+				auto bind_builtin_tex_id = [&](GLint p_loc, GLuint p_tex_id) {
+					if (p_loc >= 0 && builtin_tex_unit < storage->config.max_texture_image_units) {
+						WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + builtin_tex_unit);
+						glBindTexture(GL_TEXTURE_2D, p_tex_id ? p_tex_id : storage->resources.white_tex);
+						glUniform1i(p_loc, builtin_tex_unit);
+						builtin_tex_unit++;
+					}
+				};
+				auto bind_builtin_tex_rid = [&](GLint p_loc, RID p_rid) {
+					if (p_loc >= 0) {
+						GLuint tid = 0;
+						if (p_rid.is_valid()) {
+							RasterizerStorageGLES3::Texture *bt = storage->texture_owner.getornull(p_rid);
+							if (bt) {
+								bt = bt->get_ptr();
+								if (bt) tid = bt->tex_id;
+							}
+						}
+						bind_builtin_tex_id(p_loc, tid);
+					}
+				};
+
+				GLuint scr_tex = (rt->effects.mip_maps[0].sizes.size() > 0) ? rt->effects.mip_maps[0].color : 0;
+				bind_builtin_tex_id(rb.screen_texture, scr_tex);
+				bind_builtin_tex_id(rb.depth_texture, rt->depth);
+				bind_builtin_tex_rid(rb.diffuse_texture, rt->buffers.diffuse_texture);
+				bind_builtin_tex_rid(rb.specular_texture, rt->buffers.specular_texture);
+				bind_builtin_tex_rid(rb.normal_texture, rt->buffers.normal_texture);
+				bind_builtin_tex_rid(rb.sss_texture, rt->buffers.sss_texture);
+				bind_builtin_tex_rid(rb.custom_texture, rt->buffers.custom_texture);
+				bind_builtin_tex_rid(rb.sln_texture, rt->buffers.sln_texture);
+			}
+
+			auto extract_floats = [](const Variant &p_v, int p_count, double *r_out, bool p_linear_color) {
+				for (int k = 0; k < p_count; k++) {
+					r_out[k] = 0.0;
+				}
+				switch (p_v.get_type()) {
+					case Variant::BOOL:
+						r_out[0] = bool(p_v) ? 1.0 : 0.0;
+						break;
+					case Variant::INT:
+						r_out[0] = (double)(int64_t)p_v;
+						break;
+					case Variant::REAL:
+						r_out[0] = (double)p_v;
+						break;
+					case Variant::VECTOR2: {
+						Vector2 v = p_v;
+						if (p_count > 0) r_out[0] = v.x;
+						if (p_count > 1) r_out[1] = v.y;
+					} break;
+					case Variant::VECTOR3: {
+						Vector3 v = p_v;
+						if (p_count > 0) r_out[0] = v.x;
+						if (p_count > 1) r_out[1] = v.y;
+						if (p_count > 2) r_out[2] = v.z;
+						if (p_count > 3) r_out[3] = 1.0;
+					} break;
+					case Variant::COLOR: {
+						Color c = p_v;
+						if (p_linear_color) c = c.to_linear();
+						if (p_count > 0) r_out[0] = c.r;
+						if (p_count > 1) r_out[1] = c.g;
+						if (p_count > 2) r_out[2] = c.b;
+						if (p_count > 3) r_out[3] = c.a;
+					} break;
+					case Variant::QUAT: {
+						Quat q = p_v;
+						if (p_count > 0) r_out[0] = q.x;
+						if (p_count > 1) r_out[1] = q.y;
+						if (p_count > 2) r_out[2] = q.z;
+						if (p_count > 3) r_out[3] = q.w;
+					} break;
+					case Variant::RECT2: {
+						Rect2 rc = p_v;
+						if (p_count > 0) r_out[0] = rc.position.x;
+						if (p_count > 1) r_out[1] = rc.position.y;
+						if (p_count > 2) r_out[2] = rc.size.x;
+						if (p_count > 3) r_out[3] = rc.size.y;
+					} break;
+					case Variant::PLANE: {
+						Plane p = p_v;
+						if (p_count > 0) r_out[0] = p.normal.x;
+						if (p_count > 1) r_out[1] = p.normal.y;
+						if (p_count > 2) r_out[2] = p.normal.z;
+						if (p_count > 3) r_out[3] = p.d;
+					} break;
+					case Variant::POOL_INT_ARRAY: {
+						PoolIntArray pa = p_v;
+						int cnt = MIN(pa.size(), p_count);
+						PoolIntArray::Read r = pa.read();
+						for (int k = 0; k < cnt; k++) r_out[k] = (double)r[k];
+					} break;
+					case Variant::POOL_REAL_ARRAY: {
+						PoolRealArray pa = p_v;
+						int cnt = MIN(pa.size(), p_count);
+						PoolRealArray::Read r = pa.read();
+						for (int k = 0; k < cnt; k++) r_out[k] = (double)r[k];
+					} break;
+					case Variant::ARRAY: {
+						Array a = p_v;
+						int cnt = MIN(a.size(), p_count);
+						for (int k = 0; k < cnt; k++) r_out[k] = (double)a[k];
+					} break;
+					default:
+						break;
+				}
+			};
+
+			auto extract_ints = [](const Variant &p_v, int p_count, int32_t *r_out, bool p_as_bool) {
+				for (int k = 0; k < p_count; k++) {
+					r_out[k] = 0;
+				}
+				switch (p_v.get_type()) {
+					case Variant::BOOL: {
+						int32_t bv = bool(p_v) ? 1 : 0;
+						if (p_as_bool) {
+							for (int k = 0; k < p_count; k++) r_out[k] = bv;
+						} else {
+							r_out[0] = bv;
+						}
+					} break;
+					case Variant::INT: {
+						int64_t iv = (int64_t)p_v;
+						if (p_as_bool && p_count > 1) {
+							for (int k = 0; k < p_count; k++) r_out[k] = ((iv & (1LL << k)) != 0) ? 1 : 0;
+						} else {
+							r_out[0] = (int32_t)iv;
+						}
+					} break;
+					case Variant::REAL:
+						r_out[0] = (int32_t)(double)p_v;
+						break;
+					case Variant::VECTOR2: {
+						Vector2 v = p_v;
+						if (p_count > 0) r_out[0] = (int32_t)v.x;
+						if (p_count > 1) r_out[1] = (int32_t)v.y;
+					} break;
+					case Variant::VECTOR3: {
+						Vector3 v = p_v;
+						if (p_count > 0) r_out[0] = (int32_t)v.x;
+						if (p_count > 1) r_out[1] = (int32_t)v.y;
+						if (p_count > 2) r_out[2] = (int32_t)v.z;
+					} break;
+					case Variant::RECT2: {
+						Rect2 rc = p_v;
+						if (p_count > 0) r_out[0] = (int32_t)rc.position.x;
+						if (p_count > 1) r_out[1] = (int32_t)rc.position.y;
+						if (p_count > 2) r_out[2] = (int32_t)rc.size.x;
+						if (p_count > 3) r_out[3] = (int32_t)rc.size.y;
+					} break;
+					case Variant::PLANE: {
+						Plane p = p_v;
+						if (p_count > 0) r_out[0] = (int32_t)p.normal.x;
+						if (p_count > 1) r_out[1] = (int32_t)p.normal.y;
+						if (p_count > 2) r_out[2] = (int32_t)p.normal.z;
+						if (p_count > 3) r_out[3] = (int32_t)p.d;
+					} break;
+					case Variant::QUAT: {
+						Quat q = p_v;
+						if (p_count > 0) r_out[0] = (int32_t)q.x;
+						if (p_count > 1) r_out[1] = (int32_t)q.y;
+						if (p_count > 2) r_out[2] = (int32_t)q.z;
+						if (p_count > 3) r_out[3] = (int32_t)q.w;
+					} break;
+					case Variant::COLOR: {
+						Color c = p_v;
+						if (p_count > 0) r_out[0] = (int32_t)c.r;
+						if (p_count > 1) r_out[1] = (int32_t)c.g;
+						if (p_count > 2) r_out[2] = (int32_t)c.b;
+						if (p_count > 3) r_out[3] = (int32_t)c.a;
+					} break;
+					case Variant::POOL_INT_ARRAY: {
+						PoolIntArray pa = p_v;
+						int cnt = MIN(pa.size(), p_count);
+						PoolIntArray::Read r = pa.read();
+						for (int k = 0; k < cnt; k++) r_out[k] = r[k];
+					} break;
+					case Variant::ARRAY: {
+						Array a = p_v;
+						int cnt = MIN(a.size(), p_count);
+						for (int k = 0; k < cnt; k++) r_out[k] = (int32_t)(int64_t)a[k];
+					} break;
+					default:
+						break;
+				}
+				if (p_as_bool) {
+					for (int k = 0; k < p_count; k++) r_out[k] = (r_out[k] != 0) ? 1 : 0;
+				}
+			};
+
+			auto extract_uints = [](const Variant &p_v, int p_count, uint32_t *r_out) {
+				for (int k = 0; k < p_count; k++) {
+					r_out[k] = 0;
+				}
+				switch (p_v.get_type()) {
+					case Variant::BOOL:
+						r_out[0] = bool(p_v) ? 1u : 0u;
+						break;
+					case Variant::INT:
+						r_out[0] = (uint32_t)(int64_t)p_v;
+						break;
+					case Variant::REAL:
+						r_out[0] = (uint32_t)MAX(0.0, (double)p_v);
+						break;
+					case Variant::VECTOR2: {
+						Vector2 v = p_v;
+						if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)v.x);
+						if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)v.y);
+					} break;
+					case Variant::VECTOR3: {
+						Vector3 v = p_v;
+						if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)v.x);
+						if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)v.y);
+						if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0, (double)v.z);
+					} break;
+					case Variant::RECT2: {
+						Rect2 rc = p_v;
+						if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)rc.position.x);
+						if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)rc.position.y);
+						if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0, (double)rc.size.x);
+						if (p_count > 3) r_out[3] = (uint32_t)MAX(0.0, (double)rc.size.y);
+					} break;
+					case Variant::PLANE: {
+						Plane p = p_v;
+						if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)p.normal.x);
+						if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)p.normal.y);
+						if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0, (double)p.normal.z);
+						if (p_count > 3) r_out[3] = (uint32_t)MAX(0.0, (double)p.d);
+					} break;
+					case Variant::QUAT: {
+						Quat q = p_v;
+						if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0, (double)q.x);
+						if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0, (double)q.y);
+						if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0, (double)q.z);
+						if (p_count > 3) r_out[3] = (uint32_t)MAX(0.0, (double)q.w);
+					} break;
+					case Variant::COLOR: {
+						Color c = p_v;
+						if (p_count > 0) r_out[0] = (uint32_t)MAX(0.0f, c.r);
+						if (p_count > 1) r_out[1] = (uint32_t)MAX(0.0f, c.g);
+						if (p_count > 2) r_out[2] = (uint32_t)MAX(0.0f, c.b);
+						if (p_count > 3) r_out[3] = (uint32_t)MAX(0.0f, c.a);
+					} break;
+					case Variant::POOL_INT_ARRAY: {
+						PoolIntArray pa = p_v;
+						int cnt = MIN(pa.size(), p_count);
+						PoolIntArray::Read r = pa.read();
+						for (int k = 0; k < cnt; k++) r_out[k] = (uint32_t)r[k];
+					} break;
+					case Variant::ARRAY: {
+						Array a = p_v;
+						int cnt = MIN(a.size(), p_count);
+						for (int k = 0; k < cnt; k++) r_out[k] = (uint32_t)(int64_t)a[k];
+					} break;
+					default:
+						break;
+				}
+			};
+
+			auto extract_matrix = [](const Variant &p_v, int p_cols, int p_rows, double *r_out) {
+				int total = p_cols * p_rows;
+				for (int k = 0; k < total; k++) {
+					r_out[k] = 0.0;
+				}
+				switch (p_v.get_type()) {
+					case Variant::TRANSFORM2D: {
+						Transform2D t = p_v;
+						int max_c = MIN(3, p_cols);
+						int max_r = MIN(2, p_rows);
+						for (int c = 0; c < max_c; c++) {
+							for (int r = 0; r < max_r; r++) {
+								r_out[c * p_rows + r] = t.elements[c][r];
+							}
+						}
+						if (p_cols >= 3 && p_rows >= 3) {
+							r_out[2 * p_rows + 2] = 1.0;
+						}
+					} break;
+					case Variant::BASIS: {
+						Basis b = p_v;
+						int max_c = MIN(3, p_cols);
+						int max_r = MIN(3, p_rows);
+						for (int c = 0; c < max_c; c++) {
+							for (int r = 0; r < max_r; r++) {
+								r_out[c * p_rows + r] = b.elements[r][c];
+							}
+						}
+						if (p_cols == 4 && p_rows == 4) {
+							r_out[15] = 1.0;
+						}
+					} break;
+					case Variant::TRANSFORM: {
+						Transform t = p_v;
+						int max_c = MIN(3, p_cols);
+						int max_r = MIN(3, p_rows);
+						for (int c = 0; c < max_c; c++) {
+							for (int r = 0; r < max_r; r++) {
+								r_out[c * p_rows + r] = t.basis.elements[r][c];
+							}
+						}
+						if (p_cols >= 4) {
+							for (int r = 0; r < max_r; r++) {
+								r_out[3 * p_rows + r] = t.origin[r];
+							}
+							if (p_rows == 4) {
+								r_out[3 * 4 + 3] = 1.0;
+							}
+						}
+					} break;
+					case Variant::POOL_REAL_ARRAY: {
+						PoolRealArray pa = p_v;
+						int cnt = MIN(pa.size(), total);
+						PoolRealArray::Read r = pa.read();
+						for (int k = 0; k < cnt; k++) r_out[k] = (double)r[k];
+					} break;
+					case Variant::ARRAY: {
+						Array a = p_v;
+						int cnt = MIN(a.size(), total);
+						for (int k = 0; k < cnt; k++) r_out[k] = (double)a[k];
+					} break;
+					default:
+						break;
+				}
+			};
 
 			int tc = material->textures.size();
 			const RID *mtex = material->textures.ptr();
 			const RasterizerStorageGLES3::Shader::RawUniform *ru_ptr = rshader->raw_uniforms.ptr();
 			int ru_count = rshader->raw_uniforms.size();
 
-			for (int ui = 0; ui < ru_count; ui++) {
-				const RasterizerStorageGLES3::Shader::RawUniform &ru = ru_ptr[ui];
-				if (ru.tex_unit >= 0) {
-					WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + ru.tex_unit);
-					GLenum target = GL_TEXTURE_2D;
-					GLuint tex = storage->resources.white_tex;
-					if (ru.tex_unit < tc) {
-						RasterizerStorageGLES3::Texture *t = storage->texture_owner.getptr(mtex[ru.tex_unit]);
+			auto resolve_raw_tex = [&](int p_slot, GLenum p_default_target, GLuint &r_tex, GLenum &r_target, GLenum &r_int_fmt, bool &r_compressed, uint32_t &r_rid_id, uint32_t &r_version, int &r_w, int &r_h, bool &r_dynamic) {
+				r_tex = 0;
+				r_target = p_default_target;
+				r_int_fmt = 0;
+				r_compressed = false;
+				r_rid_id = 0;
+				r_version = 0;
+				r_w = 0;
+				r_h = 0;
+				r_dynamic = false;
+				if (p_slot >= 0 && p_slot < tc && mtex[p_slot].is_valid()) {
+					RID tid = mtex[p_slot];
+					if (storage->texture_owner.owns(tid)) {
+						RasterizerStorageGLES3::Texture *t = storage->texture_owner.getornull(tid);
 						if (t) {
 							t = t->get_ptr();
 							if (t->render_target) {
 								t->render_target->used_in_frame = true;
+								r_dynamic = true;
 							}
-							target = t->target;
-							tex = t->tex_id;
+							r_target = t->target;
+							r_tex = t->tex_id;
+							r_int_fmt = t->gl_internal_format_cache;
+							r_compressed = t->compressed;
+							r_rid_id = tid.get_id();
+							r_version = t->version;
+							r_w = t->width;
+							r_h = t->height;
+						}
+					} else if (GL43Server::get_singleton()) {
+						uint32_t gl_tex = 0, gl_target = 0, gl_fmt = 0;
+						if (GL43Server::get_singleton()->resolve_own_texture(tid, gl_tex, gl_target, gl_fmt)) {
+							r_tex = (GLuint)gl_tex;
+							r_target = (GLenum)gl_target;
+							r_int_fmt = (GLenum)gl_fmt;
+							r_rid_id = tid.get_id();
 						}
 					}
-					glBindTexture(target, tex);
-					glUniform1i(ru.location, ru.tex_unit);
+				}
+			};
+
+			if (rshader->raw_image_count > 0) {
+				s_image_procs.ensure_loaded();
+				if (s_image_procs.bind_image_texture) {
+					auto bind_raw_image_slot = [&](int p_img_unit, int p_slot) {
+						GLuint tex = 0;
+						GLenum target = GL_TEXTURE_2D;
+						GLenum int_fmt = 0;
+						bool compressed = false;
+						uint32_t rid_id = 0, version = 0;
+						int tw = 0, th = 0;
+						bool dynamic = false;
+						resolve_raw_tex(p_slot, GL_TEXTURE_2D, tex, target, int_fmt, compressed, rid_id, version, tw, th, dynamic);
+#ifdef GLES_OVER_GL
+						if (tex != 0 && int_fmt == 0) {
+							GLint queried = 0;
+							WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+							glBindTexture(target, tex);
+							glGetTexLevelParameteriv(target, 0, GL_TEXTURE_INTERNAL_FORMAT, &queried);
+							glBindTexture(target, 0);
+							int_fmt = (GLenum)queried;
+						}
+#endif
+						GLenum img_fmt = int_fmt ? _sanitize_raw_image_format(int_fmt, compressed) : GL_RGBA8;
+						if (tex != 0 && img_fmt == 0 && target == GL_TEXTURE_2D && tw > 0 && th > 0) {
+							GLenum conv_fmt = GL_RGBA8;
+							GLuint conv_tex = s_raw_image_convert_cache.get_converted_rgba(rid_id, tex, int_fmt, tw, th, version, dynamic, storage->frame.count, conv_fmt);
+							if (conv_tex != 0) {
+								tex = conv_tex;
+								img_fmt = conv_fmt;
+							}
+						}
+						if (tex != 0 && img_fmt != 0) {
+							GLboolean layered = (target == GL_TEXTURE_3D || target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_CUBE_MAP || target == GL_TEXTURE_CUBE_MAP_ARRAY) ? GL_TRUE : GL_FALSE;
+							s_image_procs.bind_image_texture((GLuint)p_img_unit, tex, 0, layered, 0, GL_READ_WRITE, img_fmt);
+						} else {
+							s_image_procs.bind_image_texture((GLuint)p_img_unit, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
+						}
+					};
+
+					for (int ui = 0; ui < ru_count; ui++) {
+						const RasterizerStorageGLES3::Shader::RawUniform &ru = ru_ptr[ui];
+						if (ru.img_unit < 0) {
+							continue;
+						}
+						if (ru.is_array) {
+							Vector<GLint> units;
+							units.resize(ru.array_size);
+							GLint *uptr = units.ptrw();
+							for (int k = 0; k < ru.array_size; k++) {
+								int unit = ru.img_unit + k;
+								uptr[k] = unit;
+								bind_raw_image_slot(unit, ru.tex_slot + k);
+							}
+							glUniform1iv(ru.location, ru.array_size, uptr);
+						} else {
+							bind_raw_image_slot(ru.img_unit, ru.tex_slot);
+							glUniform1i(ru.location, ru.img_unit);
+						}
+					}
+				}
+			}
+
+			for (int ui = 0; ui < ru_count; ui++) {
+				const RasterizerStorageGLES3::Shader::RawUniform &ru = ru_ptr[ui];
+				if (ru.img_unit >= 0) {
+					continue;
+				}
+				if (ru.tex_unit >= 0) {
+					GLenum default_target = GL_TEXTURE_2D;
+					switch (ru.gl_type) {
+						case GL_SAMPLER_3D:
+						case GL_INT_SAMPLER_3D:
+						case GL_UNSIGNED_INT_SAMPLER_3D:
+							default_target = GL_TEXTURE_3D;
+							break;
+						case GL_SAMPLER_CUBE:
+						case GL_SAMPLER_CUBE_SHADOW:
+						case GL_INT_SAMPLER_CUBE:
+						case GL_UNSIGNED_INT_SAMPLER_CUBE:
+							default_target = GL_TEXTURE_CUBE_MAP;
+							break;
+						case GL_SAMPLER_2D_ARRAY:
+						case GL_SAMPLER_2D_ARRAY_SHADOW:
+						case GL_INT_SAMPLER_2D_ARRAY:
+						case GL_UNSIGNED_INT_SAMPLER_2D_ARRAY:
+						case GL_SAMPLER_2D_MULTISAMPLE_ARRAY:
+						case GL_INT_SAMPLER_2D_MULTISAMPLE_ARRAY:
+						case GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE_ARRAY:
+							default_target = GL_TEXTURE_2D_ARRAY;
+							break;
+						case GL_SAMPLER_CUBE_MAP_ARRAY:
+						case GL_SAMPLER_CUBE_MAP_ARRAY_SHADOW:
+						case GL_INT_SAMPLER_CUBE_MAP_ARRAY:
+						case GL_UNSIGNED_INT_SAMPLER_CUBE_MAP_ARRAY:
+							default_target = GL_TEXTURE_CUBE_MAP_ARRAY;
+							break;
+						case GL_SAMPLER_1D:
+						case GL_SAMPLER_1D_SHADOW:
+						case GL_INT_SAMPLER_1D:
+						case GL_UNSIGNED_INT_SAMPLER_1D:
+							default_target = GL_TEXTURE_1D;
+							break;
+						case GL_SAMPLER_1D_ARRAY:
+						case GL_SAMPLER_1D_ARRAY_SHADOW:
+						case GL_INT_SAMPLER_1D_ARRAY:
+						case GL_UNSIGNED_INT_SAMPLER_1D_ARRAY:
+							default_target = GL_TEXTURE_1D_ARRAY;
+							break;
+						case GL_SAMPLER_2D_RECT:
+						case GL_SAMPLER_2D_RECT_SHADOW:
+							default_target = GL_TEXTURE_RECTANGLE;
+							break;
+						case GL_SAMPLER_2D_MULTISAMPLE:
+						case GL_INT_SAMPLER_2D_MULTISAMPLE:
+						case GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE:
+							default_target = GL_TEXTURE_2D_MULTISAMPLE;
+							break;
+						default:
+							default_target = GL_TEXTURE_2D;
+							break;
+					}
+
+					if (ru.is_array) {
+						Vector<GLint> units;
+						units.resize(ru.array_size);
+						GLint *uptr = units.ptrw();
+						for (int k = 0; k < ru.array_size; k++) {
+							int unit = ru.tex_unit + k;
+							uptr[k] = unit;
+							WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + unit);
+							GLenum target = default_target;
+							GLuint tex = 0;
+							GLenum int_fmt = 0;
+							bool dummy_comp = false, dummy_dyn = false;
+							uint32_t dummy_id = 0, dummy_ver = 0;
+							int dummy_w = 0, dummy_h = 0;
+							resolve_raw_tex(ru.tex_slot + k, default_target, tex, target, int_fmt, dummy_comp, dummy_id, dummy_ver, dummy_w, dummy_h, dummy_dyn);
+							if (tex == 0 && default_target == GL_TEXTURE_2D) {
+								tex = storage->resources.white_tex;
+							}
+							glBindTexture(target, tex);
+						}
+						glUniform1iv(ru.location, ru.array_size, uptr);
+					} else {
+						WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + ru.tex_unit);
+						GLenum target = default_target;
+						GLuint tex = 0;
+						GLenum int_fmt = 0;
+						bool dummy_comp = false, dummy_dyn = false;
+						uint32_t dummy_id = 0, dummy_ver = 0;
+						int dummy_w = 0, dummy_h = 0;
+						resolve_raw_tex(ru.tex_slot, default_target, tex, target, int_fmt, dummy_comp, dummy_id, dummy_ver, dummy_w, dummy_h, dummy_dyn);
+						if (tex == 0 && default_target == GL_TEXTURE_2D) {
+							tex = storage->resources.white_tex;
+						}
+						glBindTexture(target, tex);
+						glUniform1i(ru.location, ru.tex_unit);
+					}
 					continue;
 				}
 
 				const Map<StringName, Variant>::Element *V = material->params.find(ru.name);
-				if (!V) {
+				const Variant &val = V ? V->get() : ru.default_value;
+				if (val.get_type() == Variant::NIL) {
 					continue;
 				}
-				const Variant &val = V->get();
-				if (ru.array_size > 1) {
-					if (ru.gl_type == GL_FLOAT_VEC3) {
-						Vector<float> buf;
-						buf.resize(ru.array_size * 3);
-						float *dst = buf.ptrw();
-						memset(dst, 0, sizeof(float) * buf.size());
-						if (val.get_type() == Variant::ARRAY) {
-							Array arr = val;
-							int cnt = MIN(arr.size(), ru.array_size);
-							for (int ai = 0; ai < cnt; ai++) {
-								Vector3 v = arr[ai];
-								dst[ai * 3 + 0] = (float)v.x;
-								dst[ai * 3 + 1] = (float)v.y;
-								dst[ai * 3 + 2] = (float)v.z;
-							}
-						} else if (val.get_type() == Variant::POOL_VECTOR3_ARRAY) {
-							PoolVector3Array arr = val;
-							int cnt = MIN(arr.size(), ru.array_size);
-							PoolVector3Array::Read r = arr.read();
-							for (int ai = 0; ai < cnt; ai++) {
-								dst[ai * 3 + 0] = (float)r[ai].x;
-								dst[ai * 3 + 1] = (float)r[ai].y;
-								dst[ai * 3 + 2] = (float)r[ai].z;
-							}
-						}
-						glUniform3fv(ru.location, ru.array_size, dst);
-						continue;
-					} else if (ru.gl_type == GL_FLOAT_VEC4) {
-						Vector<float> buf;
-						buf.resize(ru.array_size * 4);
-						float *dst = buf.ptrw();
-						memset(dst, 0, sizeof(float) * buf.size());
-						if (val.get_type() == Variant::ARRAY) {
-							Array arr = val;
-							int cnt = MIN(arr.size(), ru.array_size);
-							for (int ai = 0; ai < cnt; ai++) {
-								const Variant &av = arr[ai];
-								if (av.get_type() == Variant::COLOR) {
-									Color c = Color(av).to_linear();
-									dst[ai * 4 + 0] = c.r;
-									dst[ai * 4 + 1] = c.g;
-									dst[ai * 4 + 2] = c.b;
-									dst[ai * 4 + 3] = c.a;
-								} else if (av.get_type() == Variant::QUAT) {
-									Quat q = av;
-									dst[ai * 4 + 0] = (float)q.x;
-									dst[ai * 4 + 1] = (float)q.y;
-									dst[ai * 4 + 2] = (float)q.z;
-									dst[ai * 4 + 3] = (float)q.w;
-								} else if (av.get_type() == Variant::RECT2) {
-									Rect2 rc = av;
-									dst[ai * 4 + 0] = (float)rc.position.x;
-									dst[ai * 4 + 1] = (float)rc.position.y;
-									dst[ai * 4 + 2] = (float)rc.size.x;
-									dst[ai * 4 + 3] = (float)rc.size.y;
-								} else {
-									Plane p = av;
-									dst[ai * 4 + 0] = (float)p.normal.x;
-									dst[ai * 4 + 1] = (float)p.normal.y;
-									dst[ai * 4 + 2] = (float)p.normal.z;
-									dst[ai * 4 + 3] = (float)p.d;
-								}
-							}
-						} else if (val.get_type() == Variant::POOL_COLOR_ARRAY) {
-							PoolColorArray arr = val;
-							int cnt = MIN(arr.size(), ru.array_size);
-							PoolColorArray::Read r = arr.read();
-							for (int ai = 0; ai < cnt; ai++) {
-								Color c = r[ai].to_linear();
-								dst[ai * 4 + 0] = c.r;
-								dst[ai * 4 + 1] = c.g;
-								dst[ai * 4 + 2] = c.b;
-								dst[ai * 4 + 3] = c.a;
-							}
-						}
-						glUniform4fv(ru.location, ru.array_size, dst);
-						continue;
-					}
-				}
+
+				bool is_double_type = false;
+				bool is_bool_type = false;
+				bool is_int_type = false;
+				bool is_uint_type = false;
+				int vec_comps = 0;
+				int mat_cols = 0;
+				int mat_rows = 0;
+
 				switch (ru.gl_type) {
-					case GL_BOOL:
-					case GL_INT: {
-						glUniform1i(ru.location, (int)val);
-					} break;
-					case GL_UNSIGNED_INT: {
-						glUniform1ui(ru.location, (GLuint)(int)val);
-					} break;
-					case GL_FLOAT: {
-						glUniform1f(ru.location, (float)(double)val);
-					} break;
-					case GL_FLOAT_VEC2: {
-						Vector2 v = val;
-						glUniform2f(ru.location, (float)v.x, (float)v.y);
-					} break;
-					case GL_FLOAT_VEC3: {
-						if (val.get_type() == Variant::COLOR) {
-							Color c = Color(val).to_linear();
-							glUniform3f(ru.location, c.r, c.g, c.b);
-						} else {
-							Vector3 v = val;
-							glUniform3f(ru.location, (float)v.x, (float)v.y, (float)v.z);
-						}
-					} break;
-					case GL_FLOAT_VEC4: {
-						if (val.get_type() == Variant::COLOR) {
-							Color c = Color(val).to_linear();
-							glUniform4f(ru.location, c.r, c.g, c.b, c.a);
-						} else if (val.get_type() == Variant::QUAT) {
-							Quat q = val;
-							glUniform4f(ru.location, (float)q.x, (float)q.y, (float)q.z, (float)q.w);
-						} else if (val.get_type() == Variant::RECT2) {
-							Rect2 rc = val;
-							glUniform4f(ru.location, (float)rc.position.x, (float)rc.position.y, (float)rc.size.x, (float)rc.size.y);
-						} else {
-							Plane p = val;
-							glUniform4f(ru.location, (float)p.normal.x, (float)p.normal.y, (float)p.normal.z, (float)p.d);
-						}
-					} break;
-					case GL_FLOAT_MAT2: {
-						Transform2D t = val;
-						float m[4] = {
-							(float)t.elements[0][0], (float)t.elements[0][1],
-							(float)t.elements[1][0], (float)t.elements[1][1]
-						};
-						glUniformMatrix2fv(ru.location, 1, GL_FALSE, m);
-					} break;
-					case GL_FLOAT_MAT3: {
-						Basis b = val;
-						float m[9] = {
-							(float)b.elements[0][0], (float)b.elements[1][0], (float)b.elements[2][0],
-							(float)b.elements[0][1], (float)b.elements[1][1], (float)b.elements[2][1],
-							(float)b.elements[0][2], (float)b.elements[1][2], (float)b.elements[2][2]
-						};
-						glUniformMatrix3fv(ru.location, 1, GL_FALSE, m);
-					} break;
-					case GL_FLOAT_MAT4: {
-						Transform t = val;
-						upload_xf(ru.location, t);
-					} break;
+					case GL_BOOL: is_bool_type = true; vec_comps = 1; break;
+					case GL_BOOL_VEC2: is_bool_type = true; vec_comps = 2; break;
+					case GL_BOOL_VEC3: is_bool_type = true; vec_comps = 3; break;
+					case GL_BOOL_VEC4: is_bool_type = true; vec_comps = 4; break;
+					case GL_INT: is_int_type = true; vec_comps = 1; break;
+					case GL_INT_VEC2: is_int_type = true; vec_comps = 2; break;
+					case GL_INT_VEC3: is_int_type = true; vec_comps = 3; break;
+					case GL_INT_VEC4: is_int_type = true; vec_comps = 4; break;
+					case GL_UNSIGNED_INT: is_uint_type = true; vec_comps = 1; break;
+					case GL_UNSIGNED_INT_VEC2: is_uint_type = true; vec_comps = 2; break;
+					case GL_UNSIGNED_INT_VEC3: is_uint_type = true; vec_comps = 3; break;
+					case GL_UNSIGNED_INT_VEC4: is_uint_type = true; vec_comps = 4; break;
+					case GL_DOUBLE: is_double_type = true; vec_comps = 1; break;
+					case GL_DOUBLE_VEC2: is_double_type = true; vec_comps = 2; break;
+					case GL_DOUBLE_VEC3: is_double_type = true; vec_comps = 3; break;
+					case GL_DOUBLE_VEC4: is_double_type = true; vec_comps = 4; break;
+					case GL_FLOAT: vec_comps = 1; break;
+					case GL_FLOAT_VEC2: vec_comps = 2; break;
+					case GL_FLOAT_VEC3: vec_comps = 3; break;
+					case GL_FLOAT_VEC4: vec_comps = 4; break;
+					case GL_DOUBLE_MAT2: is_double_type = true; mat_cols = 2; mat_rows = 2; break;
+					case GL_DOUBLE_MAT3: is_double_type = true; mat_cols = 3; mat_rows = 3; break;
+					case GL_DOUBLE_MAT4: is_double_type = true; mat_cols = 4; mat_rows = 4; break;
+					case GL_DOUBLE_MAT2x3: is_double_type = true; mat_cols = 2; mat_rows = 3; break;
+					case GL_DOUBLE_MAT2x4: is_double_type = true; mat_cols = 2; mat_rows = 4; break;
+					case GL_DOUBLE_MAT3x2: is_double_type = true; mat_cols = 3; mat_rows = 2; break;
+					case GL_DOUBLE_MAT3x4: is_double_type = true; mat_cols = 3; mat_rows = 4; break;
+					case GL_DOUBLE_MAT4x2: is_double_type = true; mat_cols = 4; mat_rows = 2; break;
+					case GL_DOUBLE_MAT4x3: is_double_type = true; mat_cols = 4; mat_rows = 3; break;
+					case GL_FLOAT_MAT2: mat_cols = 2; mat_rows = 2; break;
+					case GL_FLOAT_MAT3: mat_cols = 3; mat_rows = 3; break;
+					case GL_FLOAT_MAT4: mat_cols = 4; mat_rows = 4; break;
+					case GL_FLOAT_MAT2x3: mat_cols = 2; mat_rows = 3; break;
+					case GL_FLOAT_MAT2x4: mat_cols = 2; mat_rows = 4; break;
+					case GL_FLOAT_MAT3x2: mat_cols = 3; mat_rows = 2; break;
+					case GL_FLOAT_MAT3x4: mat_cols = 3; mat_rows = 4; break;
+					case GL_FLOAT_MAT4x2: mat_cols = 4; mat_rows = 2; break;
+					case GL_FLOAT_MAT4x3: mat_cols = 4; mat_rows = 3; break;
 					default:
 						break;
+				}
+
+				if (is_double_type) {
+					s_double_uniform_procs.ensure_loaded();
+				}
+
+				const int n = MAX(1, ru.array_size);
+
+				if (mat_cols > 0 && mat_rows > 0) {
+					int stride = mat_cols * mat_rows;
+					Vector<double> dbuf;
+					dbuf.resize(n * stride);
+					double *ddst = dbuf.ptrw();
+					memset(ddst, 0, sizeof(double) * dbuf.size());
+
+					if (!ru.is_array) {
+						extract_matrix(val, mat_cols, mat_rows, ddst);
+					} else if (val.get_type() == Variant::ARRAY) { Array arr = val; int cnt = MIN(arr.size(), n); for (int ai = 0; ai < cnt; ai++) extract_matrix_shared(arr[ai], mat_cols, mat_rows, ddst + ai * stride); }
+					else if (val.get_type() == Variant::POOL_REAL_ARRAY) { PoolRealArray pa = val; int cnt = MIN(pa.size(), n * stride); PoolRealArray::Read r = pa.read(); for (int k = 0; k < cnt; k++) ddst[k] = (double)r[k]; }
+
+					if (is_double_type) {
+						if (mat_cols == 2 && mat_rows == 2 && s_double_uniform_procs.m2dv) s_double_uniform_procs.m2dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 3 && mat_rows == 3 && s_double_uniform_procs.m3dv) s_double_uniform_procs.m3dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 4 && mat_rows == 4 && s_double_uniform_procs.m4dv) s_double_uniform_procs.m4dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 2 && mat_rows == 3 && s_double_uniform_procs.m2x3dv) s_double_uniform_procs.m2x3dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 2 && mat_rows == 4 && s_double_uniform_procs.m2x4dv) s_double_uniform_procs.m2x4dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 3 && mat_rows == 2 && s_double_uniform_procs.m3x2dv) s_double_uniform_procs.m3x2dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 3 && mat_rows == 4 && s_double_uniform_procs.m3x4dv) s_double_uniform_procs.m3x4dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 4 && mat_rows == 2 && s_double_uniform_procs.m4x2dv) s_double_uniform_procs.m4x2dv(ru.location, n, GL_FALSE, ddst);
+						else if (mat_cols == 4 && mat_rows == 3 && s_double_uniform_procs.m4x3dv) s_double_uniform_procs.m4x3dv(ru.location, n, GL_FALSE, ddst);
+					} else {
+						Vector<float> fbuf;
+						fbuf.resize(n * stride);
+						float *fdst = fbuf.ptrw();
+						for (int k = 0; k < n * stride; k++) fdst[k] = (float)ddst[k];
+
+						if (mat_cols == 2 && mat_rows == 2) glUniformMatrix2fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 3 && mat_rows == 3) glUniformMatrix3fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 4 && mat_rows == 4) glUniformMatrix4fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 2 && mat_rows == 3) glUniformMatrix2x3fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 2 && mat_rows == 4) glUniformMatrix2x4fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 3 && mat_rows == 2) glUniformMatrix3x2fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 3 && mat_rows == 4) glUniformMatrix3x4fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 4 && mat_rows == 2) glUniformMatrix4x2fv(ru.location, n, GL_FALSE, fdst);
+						else if (mat_cols == 4 && mat_rows == 3) glUniformMatrix4x3fv(ru.location, n, GL_FALSE, fdst);
+					}
+					continue;
+				}
+
+				if (is_bool_type || is_int_type) {
+					Vector<GLint> ibuf;
+					ibuf.resize(n * vec_comps);
+					GLint *idst = ibuf.ptrw();
+					memset(idst, 0, sizeof(GLint) * ibuf.size());
+
+					if (!ru.is_array) {
+						extract_ints(val, vec_comps, idst, is_bool_type);
+					} else if (val.get_type() == Variant::ARRAY) {
+						Array arr = val;
+						int cnt = MIN(arr.size(), n);
+						for (int ai = 0; ai < cnt; ai++) {
+							extract_ints(arr[ai], vec_comps, idst + ai * vec_comps, is_bool_type);
+						}
+					} else if (val.get_type() == Variant::POOL_INT_ARRAY) {
+						PoolIntArray pa = val;
+						if (is_bool_type && vec_comps > 1 && pa.size() <= n) {
+							int cnt = MIN(pa.size(), n);
+							PoolIntArray::Read r = pa.read();
+							for (int ai = 0; ai < cnt; ai++) {
+								for (int c = 0; c < vec_comps; c++) {
+									idst[ai * vec_comps + c] = ((r[ai] & (1 << c)) != 0) ? 1 : 0;
+								}
+							}
+						} else {
+							int cnt = MIN(pa.size(), n * vec_comps);
+							PoolIntArray::Read r = pa.read();
+							for (int k = 0; k < cnt; k++) {
+								idst[k] = is_bool_type ? (r[k] != 0 ? 1 : 0) : r[k];
+							}
+						}
+					}
+
+					if (vec_comps == 1) glUniform1iv(ru.location, n, idst);
+					else if (vec_comps == 2) glUniform2iv(ru.location, n, idst);
+					else if (vec_comps == 3) glUniform3iv(ru.location, n, idst);
+					else if (vec_comps == 4) glUniform4iv(ru.location, n, idst);
+					continue;
+				}
+
+				if (is_uint_type) {
+					Vector<GLuint> ubuf;
+					ubuf.resize(n * vec_comps);
+					GLuint *udst = ubuf.ptrw();
+					memset(udst, 0, sizeof(GLuint) * ubuf.size());
+
+					if (!ru.is_array) {
+						extract_uints(val, vec_comps, udst);
+					} else if (val.get_type() == Variant::ARRAY) {
+						Array arr = val;
+						int cnt = MIN(arr.size(), n);
+						for (int ai = 0; ai < cnt; ai++) {
+							extract_uints(arr[ai], vec_comps, udst + ai * vec_comps);
+						}
+					} else if (val.get_type() == Variant::POOL_INT_ARRAY) {
+						PoolIntArray pa = val;
+						int cnt = MIN(pa.size(), n * vec_comps);
+						PoolIntArray::Read r = pa.read();
+						for (int k = 0; k < cnt; k++) udst[k] = (GLuint)r[k];
+					}
+
+					if (vec_comps == 1) glUniform1uiv(ru.location, n, udst);
+					else if (vec_comps == 2) glUniform2uiv(ru.location, n, udst);
+					else if (vec_comps == 3) glUniform3uiv(ru.location, n, udst);
+					else if (vec_comps == 4) glUniform4uiv(ru.location, n, udst);
+					continue;
+				}
+
+				if (vec_comps > 0) {
+					Vector<double> dbuf;
+					dbuf.resize(n * vec_comps);
+					double *ddst = dbuf.ptrw();
+					memset(ddst, 0, sizeof(double) * dbuf.size());
+
+					if (!ru.is_array) {
+						extract_floats(val, vec_comps, ddst, true);
+					} else if (val.get_type() == Variant::ARRAY) {
+						Array arr = val;
+						int cnt = MIN(arr.size(), n);
+						for (int ai = 0; ai < cnt; ai++) {
+							extract_floats(arr[ai], vec_comps, ddst + ai * vec_comps, true);
+						}
+					} else if (val.get_type() == Variant::POOL_REAL_ARRAY) {
+						PoolRealArray pa = val;
+						int cnt = MIN(pa.size(), n * vec_comps);
+						PoolRealArray::Read r = pa.read();
+						for (int k = 0; k < cnt; k++) ddst[k] = (double)r[k];
+					} else if (val.get_type() == Variant::POOL_VECTOR2_ARRAY && vec_comps == 2) {
+						PoolVector2Array pa = val;
+						int cnt = MIN(pa.size(), n);
+						PoolVector2Array::Read r = pa.read();
+						for (int ai = 0; ai < cnt; ai++) {
+							ddst[ai * 2 + 0] = r[ai].x;
+							ddst[ai * 2 + 1] = r[ai].y;
+						}
+					} else if (val.get_type() == Variant::POOL_VECTOR3_ARRAY && vec_comps >= 3) {
+						PoolVector3Array pa = val;
+						int cnt = MIN(pa.size(), n);
+						PoolVector3Array::Read r = pa.read();
+						for (int ai = 0; ai < cnt; ai++) {
+							ddst[ai * vec_comps + 0] = r[ai].x;
+							ddst[ai * vec_comps + 1] = r[ai].y;
+							ddst[ai * vec_comps + 2] = r[ai].z;
+							if (vec_comps == 4) ddst[ai * 4 + 3] = 1.0;
+						}
+					} else if (val.get_type() == Variant::POOL_COLOR_ARRAY && vec_comps >= 3) {
+						PoolColorArray pa = val;
+						int cnt = MIN(pa.size(), n);
+						PoolColorArray::Read r = pa.read();
+						for (int ai = 0; ai < cnt; ai++) {
+							Color c = r[ai].to_linear();
+							ddst[ai * vec_comps + 0] = c.r;
+							ddst[ai * vec_comps + 1] = c.g;
+							ddst[ai * vec_comps + 2] = c.b;
+							if (vec_comps == 4) ddst[ai * 4 + 3] = c.a;
+						}
+					}
+
+					if (is_double_type) {
+						if (vec_comps == 1 && s_double_uniform_procs.u1dv) s_double_uniform_procs.u1dv(ru.location, n, ddst);
+						else if (vec_comps == 2 && s_double_uniform_procs.u2dv) s_double_uniform_procs.u2dv(ru.location, n, ddst);
+						else if (vec_comps == 3 && s_double_uniform_procs.u3dv) s_double_uniform_procs.u3dv(ru.location, n, ddst);
+						else if (vec_comps == 4 && s_double_uniform_procs.u4dv) s_double_uniform_procs.u4dv(ru.location, n, ddst);
+					} else {
+						Vector<float> fbuf;
+						fbuf.resize(n * vec_comps);
+						float *fdst = fbuf.ptrw();
+						for (int k = 0; k < n * vec_comps; k++) fdst[k] = (float)ddst[k];
+
+						if (vec_comps == 1) glUniform1fv(ru.location, n, fdst);
+						else if (vec_comps == 2) glUniform2fv(ru.location, n, fdst);
+						else if (vec_comps == 3) glUniform3fv(ru.location, n, fdst);
+						else if (vec_comps == 4) glUniform4fv(ru.location, n, fdst);
+					}
 				}
 			}
 
 			_render_geometry(e);
+
+			if (rshader->raw_image_count > 0) {
+				if (s_image_procs.memory_barrier) {
+					s_image_procs.memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+				}
+				if (s_image_procs.bind_image_texture) {
+					for (int iu = 0; iu < rshader->raw_image_count; iu++) {
+						s_image_procs.bind_image_texture((GLuint)iu, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
+					}
+				}
+			}
 
 			glUseProgram(0);
 			prev_material = nullptr;
@@ -6494,6 +8999,20 @@ bool RasterizerSceneGLES3::_run_gl43_scene_hooks(int p_stage, const CameraMatrix
 }
 
 void RasterizerSceneGLES3::finalize() {
+	if (!s_raw_compute_material_states.empty() && SharedGL43Context::get_singleton() && SharedGL43Context::get_singleton()->is_available()) {
+		SharedGL43Context::ScopedScope gl43;
+		if (gl43.is_active()) {
+			for (Map<uintptr_t, RawComputeMaterialState>::Element *E = s_raw_compute_material_states.front(); E; E = E->next()) {
+				for (Map<StringName, RawComputeMaterialState::AutoSSBO>::Element *B = E->get().auto_ssbos.front(); B; B = B->next()) {
+					if (B->get().buffer) {
+						glDeleteBuffers(1, &B->get().buffer);
+					}
+				}
+			}
+		}
+	}
+	s_raw_compute_material_states.clear();
+	s_raw_image_convert_cache.cleanup();
 	GL43EffectHelpers::shutdown_scene_hooks();
 	_free_projector_array();
 	if (projector_slots) {

@@ -739,6 +739,32 @@ static String _glsl_find_calltip(const String &p_clean_code, int p_cursor_idx, c
 
 /*** SHADER SCRIPT EDITOR ****/
 
+void ShaderTextEditor::_apply_glsl_compile_error(const String &p_error, int p_line, int p_column) {
+	TextEdit *te = get_text_edit();
+	for (int i = 0; i < te->get_line_count(); i++) {
+		te->set_line_as_marked(i, false);
+	}
+
+	if (p_error.empty()) {
+		set_error("");
+		return;
+	}
+
+	set_error(p_error);
+	if (p_line >= 0) {
+		int mark_line = CLAMP(p_line, 0, MAX(0, te->get_line_count() - 1));
+		set_error_pos(mark_line, MAX(0, p_column));
+		te->set_line_as_marked(mark_line, true);
+	}
+}
+
+void ShaderTextEditor::_on_glsl_compile_error(const String &p_error, int p_line, int p_column) {
+	if (glsl_shader.is_null() || glsl_local_error) {
+		return;
+	}
+	_apply_glsl_compile_error(p_error, p_line, p_column);
+}
+
 Ref<Shader> ShaderTextEditor::get_edited_shader() const {
 	return shader;
 }
@@ -746,8 +772,12 @@ void ShaderTextEditor::set_edited_shader(const Ref<Shader> &p_shader) {
 	if (shader == p_shader) {
 		return;
 	}
+	if (glsl_shader.is_valid() && glsl_shader->is_connected("compile_error", this, "_on_glsl_compile_error")) {
+		glsl_shader->disconnect("compile_error", this, "_on_glsl_compile_error");
+	}
 	shader = p_shader;
 	glsl_shader.unref();
+	glsl_local_error = false;
 
 	_load_theme_settings();
 
@@ -768,8 +798,15 @@ void ShaderTextEditor::set_edited_glsl_shader(const Ref<GLSLShader> &p_shader) {
 	if (glsl_shader == p_shader) {
 		return;
 	}
+	if (glsl_shader.is_valid() && glsl_shader->is_connected("compile_error", this, "_on_glsl_compile_error")) {
+		glsl_shader->disconnect("compile_error", this, "_on_glsl_compile_error");
+	}
 	glsl_shader = p_shader;
 	shader.unref();
+	glsl_local_error = false;
+	if (glsl_shader.is_valid() && !glsl_shader->is_connected("compile_error", this, "_on_glsl_compile_error")) {
+		glsl_shader->connect("compile_error", this, "_on_glsl_compile_error");
+	}
 
 	_load_theme_settings();
 
@@ -878,12 +915,22 @@ void ShaderTextEditor::_load_theme_settings() {
 			"dvec2", "dvec3", "dvec4", "mat2", "mat3", "mat4",
 			"mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4",
 			"mat4x2", "mat4x3", "mat4x4",
+			"dmat2", "dmat3", "dmat4",
+			"dmat2x2", "dmat2x3", "dmat2x4", "dmat3x2", "dmat3x3", "dmat3x4",
+			"dmat4x2", "dmat4x3", "dmat4x4",
+			"sampler1D", "sampler1DShadow", "sampler1DArray", "sampler1DArrayShadow",
+			"isampler1D", "usampler1D", "isampler1DArray", "usampler1DArray",
 			"sampler2D", "sampler3D", "samplerCube", "sampler2DArray", "sampler2DShadow",
 			"sampler2DArrayShadow", "samplerCubeShadow",
+			"sampler2DRect", "sampler2DRectShadow",
+			"sampler2DMS", "isampler2DMS", "usampler2DMS",
+			"sampler2DMSArray", "isampler2DMSArray", "usampler2DMSArray",
 			"isampler2D", "usampler2D", "isampler3D", "usampler3D",
+			"isamplerCube", "usamplerCube",
 			"isampler2DArray", "usampler2DArray",
-			"image2D", "image3D", "image2DArray", "iimage2D", "uimage2D",
-			"iimage3D", "uimage3D", "iimage2DArray", "uimage2DArray",
+			"samplerCubeArray", "samplerCubeArrayShadow", "isamplerCubeArray", "usamplerCubeArray",
+			"image2D", "image3D", "imageCube", "image2DArray", "iimage2D", "uimage2D",
+			"iimage3D", "uimage3D", "iimageCube", "uimageCube", "iimage2DArray", "uimage2DArray",
 			"struct", "uniform", "buffer", "shared", "in", "out", "inout",
 			"const", "layout", "location", "binding", "std430", "std140",
 			"coherent", "volatile", "restrict", "readonly", "writeonly",
@@ -900,8 +947,25 @@ void ShaderTextEditor::_load_theme_settings() {
 			"gl_Position", "gl_FragCoord", "gl_FragDepth", "gl_FrontFacing",
 			"gl_PointCoord", "gl_PointSize", "gl_VertexID", "gl_InstanceID",
 			"u_projection_matrix", "u_inv_projection_matrix", "u_view_matrix",
-			"u_camera_matrix", "u_model_matrix", "u_mvp_matrix",
-			"u_normal_matrix", "u_camera_position", "u_time", "u_viewport_size",
+			"u_camera_matrix", "u_view_projection_matrix", "u_inv_view_projection_matrix",
+			"u_model_matrix", "u_inv_model_matrix", "u_modelview_matrix",
+			"u_inv_modelview_matrix", "u_mvp_matrix", "u_normal_matrix",
+			"u_view_normal_matrix", "u_camera_position", "u_camera_direction",
+			"u_camera_up", "u_camera_right", "u_object_position",
+			"u_object_scale", "u_z_near", "u_z_far",
+			"u_fov", "u_aspect", "u_is_orthogonal",
+			"u_time", "u_time_sin", "u_time_cos",
+			"u_delta_time", "u_frame_count", "u_viewport_size",
+			"u_screen_pixel_size", "u_layer_mask", "u_is_alpha_pass",
+			"u_is_reverse_cull", "u_is_mirror", "u_is_hdr",
+			"u_output_is_srgb", "u_screen_texture", "u_depth_texture",
+			"u_diffuse_texture", "u_specular_texture", "u_normal_texture",
+			"u_sss_texture", "u_custom_texture", "u_sln_texture",
+			"u_dispatch_size", "u_workgroup_count", "u_local_size",
+			"u_total_invocations", "u_compute_pixel_size", "u_dispatch_count",
+			"u_is_first_dispatch", "u_random_seed",
+			"u_screen_image", "u_diffuse_image", "u_specular_image",
+			"u_normal_image", "u_sss_image", "u_custom_image", "u_sln_image",
 			nullptr
 		};
 
@@ -1049,7 +1113,7 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 			return;
 		}
 
-		// 2. // render_mode completion
+		// 2. // render_mode, // compute_mode, // compute_size completion
 		if (line_prefix_trimmed.begins_with("//") && line_prefix_trimmed.find("render_mode") != -1) {
 			static const char *render_modes[] = {
 				"blend_mix", "blend_add", "blend_sub", "blend_mul",
@@ -1059,6 +1123,30 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 			};
 			for (int i = 0; render_modes[i]; i++) {
 				add_opt(render_modes[i], render_modes[i], ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			}
+			for (Map<String, ScriptCodeCompletionOption>::Element *E = opts.front(); E; E = E->next()) {
+				r_options->push_back(E->get());
+			}
+			return;
+		}
+		if (line_prefix_trimmed.begins_with("//") && line_prefix_trimmed.find("compute_mode") != -1) {
+			static const char *compute_modes[] = {
+				"once", "per_frame", "viewport", "image", "auto", nullptr
+			};
+			for (int i = 0; compute_modes[i]; i++) {
+				add_opt(compute_modes[i], compute_modes[i], ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			}
+			for (Map<String, ScriptCodeCompletionOption>::Element *E = opts.front(); E; E = E->next()) {
+				r_options->push_back(E->get());
+			}
+			return;
+		}
+		if (line_prefix_trimmed.begins_with("//") && line_prefix_trimmed.find("compute_size") != -1) {
+			static const char *compute_sizes[] = {
+				"viewport", "image", "auto", nullptr
+			};
+			for (int i = 0; compute_sizes[i]; i++) {
+				add_opt(compute_sizes[i], compute_sizes[i], ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			}
 			for (Map<String, ScriptCodeCompletionOption>::Element *E = opts.front(); E; E = E->next()) {
 				r_options->push_back(E->get());
@@ -1106,15 +1194,18 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 			if (!base_ident.empty() && info.var_types.has(base_ident)) {
 				base_type = info.var_types[base_ident];
 			} else if (base_ident == "gl_GlobalInvocationID" || base_ident == "gl_LocalInvocationID" ||
-					   base_ident == "gl_WorkGroupID" || base_ident == "gl_WorkGroupSize" || base_ident == "gl_NumWorkGroups") {
+					   base_ident == "gl_WorkGroupID" || base_ident == "gl_WorkGroupSize" || base_ident == "gl_NumWorkGroups" ||
+					   base_ident == "u_dispatch_size" || base_ident == "u_workgroup_count" || base_ident == "u_local_size") {
 				base_type = "uvec3";
 			} else if (base_ident == "gl_Position" || base_ident == "gl_FragCoord") {
 				base_type = "vec4";
 			} else if (base_ident == "gl_PointCoord") {
 				base_type = "vec2";
-			} else if (base_ident == "u_camera_position") {
+			} else if (base_ident == "u_camera_position" || base_ident == "u_camera_direction" ||
+					   base_ident == "u_camera_up" || base_ident == "u_camera_right" ||
+					   base_ident == "u_object_position" || base_ident == "u_object_scale") {
 				base_type = "vec3";
-			} else if (base_ident == "u_viewport_size") {
+			} else if (base_ident == "u_viewport_size" || base_ident == "u_screen_pixel_size" || base_ident == "u_compute_pixel_size") {
 				base_type = "vec2";
 			}
 
@@ -1213,12 +1304,22 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 			"dvec2", "dvec3", "dvec4", "mat2", "mat3", "mat4",
 			"mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4",
 			"mat4x2", "mat4x3", "mat4x4",
+			"dmat2", "dmat3", "dmat4",
+			"dmat2x2", "dmat2x3", "dmat2x4", "dmat3x2", "dmat3x3", "dmat3x4",
+			"dmat4x2", "dmat4x3", "dmat4x4",
+			"sampler1D", "sampler1DShadow", "sampler1DArray", "sampler1DArrayShadow",
+			"isampler1D", "usampler1D", "isampler1DArray", "usampler1DArray",
 			"sampler2D", "sampler3D", "samplerCube", "sampler2DArray", "sampler2DShadow",
 			"sampler2DArrayShadow", "samplerCubeShadow",
+			"sampler2DRect", "sampler2DRectShadow",
+			"sampler2DMS", "isampler2DMS", "usampler2DMS",
+			"sampler2DMSArray", "isampler2DMSArray", "usampler2DMSArray",
 			"isampler2D", "usampler2D", "isampler3D", "usampler3D",
+			"isamplerCube", "usamplerCube",
 			"isampler2DArray", "usampler2DArray",
-			"image2D", "image3D", "image2DArray", "iimage2D", "uimage2D",
-			"iimage3D", "uimage3D", "iimage2DArray", "uimage2DArray",
+			"samplerCubeArray", "samplerCubeArrayShadow", "isamplerCubeArray", "usamplerCubeArray",
+			"image2D", "image3D", "imageCube", "image2DArray", "iimage2D", "uimage2D",
+			"iimage3D", "uimage3D", "iimageCube", "uimageCube", "iimage2DArray", "uimage2DArray",
 			"struct", "uniform", "buffer", "shared", "in", "out", "inout",
 			"const", "layout", "coherent", "volatile", "restrict", "readonly", "writeonly",
 			"flat", "smooth", "noperspective", "centroid",
@@ -1236,8 +1337,25 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 			"gl_Position", "gl_FragCoord", "gl_FragDepth", "gl_FrontFacing",
 			"gl_PointCoord", "gl_PointSize", "gl_VertexID", "gl_InstanceID",
 			"u_projection_matrix", "u_inv_projection_matrix", "u_view_matrix",
-			"u_camera_matrix", "u_model_matrix", "u_mvp_matrix",
-			"u_normal_matrix", "u_camera_position", "u_time", "u_viewport_size",
+			"u_camera_matrix", "u_view_projection_matrix", "u_inv_view_projection_matrix",
+			"u_model_matrix", "u_inv_model_matrix", "u_modelview_matrix",
+			"u_inv_modelview_matrix", "u_mvp_matrix", "u_normal_matrix",
+			"u_view_normal_matrix", "u_camera_position", "u_camera_direction",
+			"u_camera_up", "u_camera_right", "u_object_position",
+			"u_object_scale", "u_z_near", "u_z_far",
+			"u_fov", "u_aspect", "u_is_orthogonal",
+			"u_time", "u_time_sin", "u_time_cos",
+			"u_delta_time", "u_frame_count", "u_viewport_size",
+			"u_screen_pixel_size", "u_layer_mask", "u_is_alpha_pass",
+			"u_is_reverse_cull", "u_is_mirror", "u_is_hdr",
+			"u_output_is_srgb", "u_screen_texture", "u_depth_texture",
+			"u_diffuse_texture", "u_specular_texture", "u_normal_texture",
+			"u_sss_texture", "u_custom_texture", "u_sln_texture",
+			"u_dispatch_size", "u_workgroup_count", "u_local_size",
+			"u_total_invocations", "u_compute_pixel_size", "u_dispatch_count",
+			"u_is_first_dispatch", "u_random_seed",
+			"u_screen_image", "u_diffuse_image", "u_specular_image",
+			"u_normal_image", "u_sss_image", "u_custom_image", "u_sln_image",
 			nullptr
 		};
 		for (int i = 0; glsl_builtin_vars[i]; i++) {
@@ -1245,9 +1363,14 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 		}
 
 		if (line_prefix_trimmed.empty()) {
+			add_opt("[compute]", "[compute]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("[vertex]", "[vertex]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("[fragment]", "[fragment]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("// render_mode ", "// render_mode ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("// compute_groups ", "// compute_groups ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("// compute_size ", "// compute_size ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("// compute_mode ", "// compute_mode ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("// compute_once;", "// compute_once;", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 		}
 
 		for (int i = 0; GLSL_BUILTIN_FUNCTIONS[i].name; i++) {
@@ -1391,16 +1514,19 @@ void ShaderTextEditor::_validate_script() {
 			err_msg = vformat("error(%d): Unclosed '%s'.", unclosed.line + 1, String::chr(unclosed.ch));
 		}
 
-		// 2. Validate [vertex]/[fragment] sections and // render_mode directives
+		// 2. Validate [compute]/[vertex]/[fragment] sections and // render_mode / // compute_* directives
 		if (err_line == -1) {
 			Vector<String> lines = code.split("\n");
 			bool has_vertex = false;
 			bool has_fragment = false;
+			bool has_compute = false;
 			int vert_line = -1;
 			int frag_line = -1;
+			int comp_line = -1;
 			int section = 0;
 			bool vert_non_empty = false;
 			bool frag_non_empty = false;
+			bool comp_non_empty = false;
 
 			for (int li = 0; li < lines.size(); li++) {
 				String tr = lines[li].strip_edges();
@@ -1414,6 +1540,12 @@ void ShaderTextEditor::_validate_script() {
 					has_fragment = true;
 					frag_line = li;
 					section = 2;
+					continue;
+				}
+				if (tr == "[compute]") {
+					has_compute = true;
+					comp_line = li;
+					section = 3;
 					continue;
 				}
 
@@ -1439,6 +1571,63 @@ void ShaderTextEditor::_validate_script() {
 						if (err_line != -1) {
 							break;
 						}
+					} else if (comment.begins_with("compute_mode")) {
+						String modes_str = comment.substr(12, comment.length() - 12).strip_edges().trim_suffix(";");
+						Vector<String> modes = modes_str.split(",");
+						for (int mi = 0; mi < modes.size(); mi++) {
+							String m = modes[mi].strip_edges();
+							if (m.empty()) {
+								continue;
+							}
+							if (m != "once" && m != "per_frame" && m != "viewport" && m != "image" && m != "auto") {
+								err_line = li;
+								err_msg = vformat("error(%d): Unknown GLSLShader compute_mode '%s'.", li + 1, m);
+								break;
+							}
+						}
+						if (err_line != -1) {
+							break;
+						}
+					} else if (comment.begins_with("compute_groups")) {
+						String arg_str = comment.substr(14, comment.length() - 14).strip_edges().trim_suffix(";");
+						Vector<String> parts = arg_str.split(",", false);
+						if (parts.size() < 1 || parts.size() > 3) {
+							err_line = li;
+							err_msg = vformat("error(%d): compute_groups expects 1 to 3 positive integers.", li + 1);
+							break;
+						}
+						for (int pi = 0; pi < parts.size(); pi++) {
+							String p = parts[pi].strip_edges();
+							if (!p.is_valid_integer() || p.to_int() <= 0) {
+								err_line = li;
+								err_msg = vformat("error(%d): compute_groups dimensions must be positive integers.", li + 1);
+								break;
+							}
+						}
+						if (err_line != -1) {
+							break;
+						}
+					} else if (comment.begins_with("compute_size")) {
+						String arg_str = comment.substr(12, comment.length() - 12).strip_edges().trim_suffix(";");
+						if (arg_str != "viewport" && arg_str != "image" && arg_str != "auto") {
+							Vector<String> parts = arg_str.split(",", false);
+							if (parts.size() < 1 || parts.size() > 3) {
+								err_line = li;
+								err_msg = vformat("error(%d): compute_size expects 'viewport', 'image', 'auto', or 1 to 3 positive integers.", li + 1);
+								break;
+							}
+							for (int pi = 0; pi < parts.size(); pi++) {
+								String p = parts[pi].strip_edges();
+								if (!p.is_valid_integer() || p.to_int() <= 0) {
+									err_line = li;
+									err_msg = vformat("error(%d): compute_size dimensions must be positive integers.", li + 1);
+									break;
+								}
+							}
+							if (err_line != -1) {
+								break;
+							}
+						}
 					}
 				}
 
@@ -1447,10 +1636,16 @@ void ShaderTextEditor::_validate_script() {
 						vert_non_empty = true;
 					} else if (section == 2) {
 						frag_non_empty = true;
+					} else if (section == 3) {
+						comp_non_empty = true;
 					}
 				}
 			}
 
+			if (err_line == -1 && has_compute && !comp_non_empty) {
+				err_line = MAX(0, comp_line);
+				err_msg = vformat("error(%d): GLSLShader has an empty [compute] section.", err_line + 1);
+			}
 			if (err_line == -1 && (has_vertex || has_fragment)) {
 				if (!has_vertex || !vert_non_empty) {
 					err_line = MAX(0, frag_line);
@@ -1463,11 +1658,17 @@ void ShaderTextEditor::_validate_script() {
 		}
 
 		if (err_line != -1) {
+			glsl_local_error = true;
 			set_error(err_msg);
 			set_error_pos(err_line, err_col);
 			te->set_line_as_marked(err_line, true);
 		} else {
-			set_error("");
+			glsl_local_error = false;
+			if (glsl_shader->get_code() == code && !glsl_shader->get_compile_error().empty()) {
+				_apply_glsl_compile_error(glsl_shader->get_compile_error(), glsl_shader->get_compile_error_line(), glsl_shader->get_compile_error_column());
+			} else {
+				set_error("");
+			}
 		}
 
 		emit_signal("script_changed");
@@ -1504,6 +1705,7 @@ void ShaderTextEditor::_validate_script() {
 }
 
 void ShaderTextEditor::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("_on_glsl_compile_error", "error", "line", "column"), &ShaderTextEditor::_on_glsl_compile_error);
 }
 
 ShaderTextEditor::ShaderTextEditor() {

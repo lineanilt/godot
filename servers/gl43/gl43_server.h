@@ -153,6 +153,9 @@ public:
 	~GL43Server();
 
 	void finish_gl();
+	void notify_glsl_shader_compiled(RID p_shader, const String &p_error, int p_line = -1, int p_column = 0);
+	bool resolve_own_texture(RID p_rid, uint32_t &r_tex_id, uint32_t &r_target, uint32_t &r_internal_fmt, int *r_w = nullptr, int *r_h = nullptr, int *r_d = nullptr) const;
+	bool resolve_own_buffer(RID p_rid, uint32_t &r_buffer_id, uint32_t &r_target) const;
 
 	// Status & Batching
 	bool is_available() const;

@@ -93,19 +93,12 @@ private:
 		float cam_pos[3] = { 0, 0, 0 };
 		float view_proj_mat[16] = {};
 		float inv_view_proj[16] = {};
-		float inv_proj_mat[16] = {};
 		float cam_frustum_planes[6][4] = {};
-
-		int tonemap_mode = 0;
-		float tonemap_exposure = 1.0f;
-		float tonemap_white = 1.0f;
-		bool hdr = true;
-		bool keep_3d_linear = false;
-		bool vflip = false;
 	};
 
 	struct ViewportRenderState {
-		GL43CanvasOverlay overlay;
+		RID color_tex_rid;
+		bool active_composite = false;
 		Ref<ImageTexture> gi_texture;
 		Ref<ImageTexture> gi_albedo_texture;
 		Ref<ImageTexture> gi_normal_texture;
@@ -257,14 +250,13 @@ private:
 	// Debug
 	DebugMode debug_mode = DEBUG_NONE;
 
-	// VisualServer Overlay & Textures
+	// Scene Hook & Exported Textures
 	Ref<ImageTexture> gi_texture;
 	Ref<ImageTexture> gi_albedo_texture;
 	Ref<Texture3D> gi_volume_texture;
-	Ref<Shader> composite_shader;
 	std::unordered_map<uint32_t, ViewportRenderState> viewport_states;
 	uint64_t vp_collect_counter = 0;
-	bool vs_resources_created = false;
+	bool hook_registered = false;
 
 	// Runtime State & Caches
 	Mutex scene_mutex;
@@ -297,6 +289,7 @@ private:
 	uint32_t rt_program = 0;
 	uint32_t reconstruct_program = 0;
 	uint32_t denoise_program = 0;
+	uint32_t composite_program = 0;
 
 	uint32_t vol_hist_tex[2] = { 0, 0 };
 	int vol_hist_idx = 0;
@@ -321,11 +314,12 @@ private:
 	uint32_t ssbo_sky_sh = 0;
 
 	GL43Raytracer::SimplificationConfig _get_simplification_config() const;
-	void _create_vs_resources();
-	void _free_vs_resources();
+	void _register_scene_hook();
+	void _unregister_scene_hook();
 	void _detach_all_viewports();
 	ViewportRenderState &_get_or_create_vp_state(Viewport *p_vp);
 	void _prune_stale_viewports();
+	void _on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_ctx);
 
 	bool _init_gl_resources();
 	void _cleanup_gl_resources();

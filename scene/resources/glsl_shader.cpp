@@ -2,13 +2,27 @@
 
 #include "core/os/file_access.h"
 
+#include "servers/gl43/gl43_server.h"
 #include "servers/visual_server.h"
+
+void GLSLShader::_on_glsl_shader_compiled(RID p_shader, const String &p_error, int p_line, int p_column) {
+	if (p_shader != get_rid()) {
+		return;
+	}
+	compile_error_msg = p_error;
+	compile_error_line = p_line;
+	compile_error_column = p_column;
+	emit_signal("compile_error", p_error, p_line, p_column);
+}
 
 void GLSLShader::set_code(const String &p_code) {
 	if (glsl_code == p_code) {
 		return;
 	}
 	glsl_code = p_code;
+	compile_error_msg = String();
+	compile_error_line = -1;
+	compile_error_column = 0;
 	if (get_rid().is_valid() && VisualServer::get_singleton()) {
 		VisualServer::get_singleton()->shader_set_code(get_rid(), String("//GODOT_RAW_GLSL\n") + glsl_code);
 	}
@@ -21,9 +35,18 @@ String GLSLShader::get_code() const {
 }
 
 void GLSLShader::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("_on_glsl_shader_compiled", "shader", "error", "line", "column"), &GLSLShader::_on_glsl_shader_compiled);
+	ClassDB::bind_method(D_METHOD("get_compile_error"), &GLSLShader::get_compile_error);
+	ClassDB::bind_method(D_METHOD("get_compile_error_line"), &GLSLShader::get_compile_error_line);
+	ClassDB::bind_method(D_METHOD("get_compile_error_column"), &GLSLShader::get_compile_error_column);
+
+	ADD_SIGNAL(MethodInfo("compile_error", PropertyInfo(Variant::STRING, "error"), PropertyInfo(Variant::INT, "line"), PropertyInfo(Variant::INT, "column")));
 }
 
 GLSLShader::GLSLShader() {
+	if (GL43Server::get_singleton() && !GL43Server::get_singleton()->is_connected("glsl_shader_compiled", this, "_on_glsl_shader_compiled")) {
+		GL43Server::get_singleton()->connect("glsl_shader_compiled", this, "_on_glsl_shader_compiled");
+	}
 	glsl_code =
 			"// render_mode cull_back, depth_draw_opaque;\n"
 			"\n"
@@ -51,8 +74,7 @@ GLSLShader::GLSLShader() {
 			"layout(location = 0) out vec4 frag_color;\n"
 			"\n"
 			"void main() {\n"
-			"\tvec3 n = normalize(v_normal) * 0.5 + 0.5;\n"
-			"\tfrag_color = vec4(n, 1.0);\n"
+			"\tfrag_color = vec4(1.0);\n"
 			"}\n";
 
 	if (get_rid().is_valid() && VisualServer::get_singleton()) {

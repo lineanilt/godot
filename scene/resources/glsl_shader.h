@@ -11,6 +11,11 @@ class GLSLShader : public Shader {
 
 private:
 	String glsl_code;
+	String compile_error_msg;
+	int compile_error_line = -1;
+	int compile_error_column = 0;
+
+	void _on_glsl_shader_compiled(RID p_shader, const String &p_error, int p_line, int p_column);
 
 protected:
 	static void _bind_methods();
@@ -18,6 +23,10 @@ protected:
 public:
 	virtual void set_code(const String &p_code);
 	virtual String get_code() const;
+
+	String get_compile_error() const { return compile_error_msg; }
+	int get_compile_error_line() const { return compile_error_line; }
+	int get_compile_error_column() const { return compile_error_column; }
 
 	GLSLShader();
 	~GLSLShader();

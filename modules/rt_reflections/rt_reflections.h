@@ -276,6 +276,7 @@ private:
     uint32_t sh_program = 0;
     uint32_t reconstruct_program = 0;
     uint32_t denoise_program = 0;
+    uint32_t mipmap_program = 0;
     uint32_t composite_program = 0;
 
     uint32_t rt_work_a = 0;

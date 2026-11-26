@@ -1563,6 +1563,48 @@ void main() {
 }
 )GLSL";
 
+static const char *REFL_MIPMAP_COMPUTE_GLSL = R"GLSL(
+#version 430 core
+layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout (rgba16f, binding = 0) writeonly uniform image2D uDstMip;
+uniform sampler2D uSrcTex;
+uniform int uSrcLevel;
+
+void main() {
+    ivec2 dstPx = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dstSz = imageSize(uDstMip);
+    if (dstPx.x >= dstSz.x || dstPx.y >= dstSz.y) return;
+
+    ivec2 srcSz = textureSize(uSrcTex, uSrcLevel);
+    ivec2 base = dstPx * 2;
+    int maxDx = (dstPx.x == dstSz.x - 1 && (srcSz.x & 1) == 1 && base.x + 2 < srcSz.x) ? 2 : 1;
+    int maxDy = (dstPx.y == dstSz.y - 1 && (srcSz.y & 1) == 1 && base.y + 2 < srcSz.y) ? 2 : 1;
+
+    vec3 rgbSum = vec3(0.0);
+    float distSum = 0.0;
+    float cnt = 0.0;
+
+    for (int dy = 0; dy <= maxDy; dy++) {
+        for (int dx = 0; dx <= maxDx; dx++) {
+            ivec2 sp = clamp(base + ivec2(dx, dy), ivec2(0), srcSz - 1);
+            vec4 s = texelFetch(uSrcTex, sp, uSrcLevel);
+            if (s.a >= 0.0) {
+                rgbSum += s.rgb;
+                distSum += s.a;
+                cnt += 1.0;
+            }
+        }
+    }
+
+    if (cnt > 0.5) {
+        imageStore(uDstMip, dstPx, vec4(rgbSum / cnt, distSum / cnt));
+    } else {
+        imageStore(uDstMip, dstPx, vec4(0.0, 0.0, 0.0, -1.0));
+    }
+}
+)GLSL";
+
 static const char *COMPOSITE_FRAG_GLSL = R"GLSL(
 #version 430 core
 in vec2 vUv;
@@ -1571,16 +1613,19 @@ layout (location = 0) out vec4 outColor;
 uniform sampler2D uReflTex;
 uniform sampler2D uMetaTex;
 uniform sampler2D uDepthTex;
+uniform sampler2D uGNormalRough;
+uniform sampler2D uGDepth;
 uniform float uIntensity;
 uniform float uBlurStrength;
 uniform float uBlurLodScale;
 uniform int uBicubicBlur;
 uniform int uBilateralUpsample;
 uniform mat4 uInvProj;
+uniform mat4 uViewMat;
 
-float linearizeDist(float rawD, vec2 uv) {
+vec3 getViewPos(vec2 uv, float rawD) {
     vec4 vp = uInvProj * vec4(uv * 2.0 - 1.0, min(rawD, 0.99999) * 2.0 - 1.0, 1.0);
-    return length(vp.xyz / vp.w);
+    return vp.xyz / vp.w;
 }
 
 vec4 reflBicubicMip(sampler2D tex, vec2 uv, int mip, vec2 mipSize) {
@@ -1637,62 +1682,157 @@ void main() {
     float fullD = textureLod(uDepthTex, vUv, 0.0).r;
     if (fullD >= 0.99999) discard;
 
+    vec3 pC = getViewPos(vUv, fullD);
+    float fullDist = length(pC);
+
     float wSum = 0.0;
     vec3 refl = vec3(0.0);
     float weightVal = 0.0;
     float rough = 0.0;
 
     if (uBilateralUpsample != 0) {
-        float fullDist = linearizeDist(fullD, vUv);
+        vec3 toCamView = (abs(uInvProj[2][3]) < 1e-5) ? vec3(0.0, 0.0, 1.0) : normalize(-pC);
+
+        vec2 fullTexSize = vec2(textureSize(uDepthTex, 0));
+        vec2 px = 1.0 / max(fullTexSize, vec2(1.0));
+        float dL = textureLod(uDepthTex, vUv - vec2(px.x, 0.0), 0.0).r;
+        float dR = textureLod(uDepthTex, vUv + vec2(px.x, 0.0), 0.0).r;
+        float dD = textureLod(uDepthTex, vUv - vec2(0.0, px.y), 0.0).r;
+        float dU = textureLod(uDepthTex, vUv + vec2(0.0, px.y), 0.0).r;
+
+        vec3 pL = getViewPos(vUv - vec2(px.x, 0.0), dL);
+        vec3 pR = getViewPos(vUv + vec2(px.x, 0.0), dR);
+        vec3 pD = getViewPos(vUv - vec2(0.0, px.y), dD);
+        vec3 pU = getViewPos(vUv + vec2(0.0, px.y), dU);
+
+        float diffL = (dL < 0.99999) ? abs(pC.z - pL.z) : 1e20;
+        float diffR = (dR < 0.99999) ? abs(pR.z - pC.z) : 1e20;
+        float diffD = (dD < 0.99999) ? abs(pC.z - pD.z) : 1e20;
+        float diffU = (dU < 0.99999) ? abs(pU.z - pC.z) : 1e20;
+
+        vec3 dX = (diffR < diffL) ? (pR - pC) : (pC - pL);
+        vec3 dY = (diffU < diffD) ? (pU - pC) : (pC - pD);
+        vec3 fullViewN = toCamView;
+        float len2X = dot(dX, dX);
+        float len2Y = dot(dY, dY);
+        if (len2X > 1e-16 && len2Y > 1e-16) {
+            vec3 vnRaw = cross(dX * inversesqrt(len2X), dY * inversesqrt(len2Y));
+            float vnLen2 = dot(vnRaw, vnRaw);
+            if (vnLen2 > 1e-8) {
+                fullViewN = vnRaw * inversesqrt(vnLen2);
+            }
+        }
+        if (dot(fullViewN, toCamView) < 0.0) {
+            fullViewN = -fullViewN;
+        }
+
         vec2 texSize = vec2(textureSize(uReflTex, 0));
+        vec2 invTexSize = 1.0 / max(texSize, vec2(1.0));
         vec2 fCoord = vUv * texSize - 0.5;
         ivec2 base = ivec2(floor(fCoord));
         vec2 f = clamp(fCoord - vec2(base), vec2(0.0), vec2(1.0));
         ivec2 maxIdx = ivec2(texSize) - 1;
 
-        ivec2 c00 = clamp(base + ivec2(0, 0), ivec2(0), maxIdx);
-        ivec2 c10 = clamp(base + ivec2(1, 0), ivec2(0), maxIdx);
-        ivec2 c01 = clamp(base + ivec2(0, 1), ivec2(0), maxIdx);
-        ivec2 c11 = clamp(base + ivec2(1, 1), ivec2(0), maxIdx);
-
-        vec4 s00 = texelFetch(uReflTex, c00, 0);
-        vec4 s10 = texelFetch(uReflTex, c10, 0);
-        vec4 s01 = texelFetch(uReflTex, c01, 0);
-        vec4 s11 = texelFetch(uReflTex, c11, 0);
-
-        vec4 m00 = texelFetch(uMetaTex, c00, 0);
-        vec4 m10 = texelFetch(uMetaTex, c10, 0);
-        vec4 m01 = texelFetch(uMetaTex, c01, 0);
-        vec4 m11 = texelFetch(uMetaTex, c11, 0);
-
-        float b00 = (1.0 - f.x) * (1.0 - f.y);
-        float b10 =        f.x  * (1.0 - f.y);
-        float b01 = (1.0 - f.x) *        f.y;
-        float b11 =        f.x  *        f.y;
-
         float invD = 1.0 / max(fullDist, 0.25);
-        float rd00 = abs(fullDist - m00.w) * invD;
-        float rd10 = abs(fullDist - m10.w) * invD;
-        float rd01 = abs(fullDist - m01.w) * invD;
-        float rd11 = abs(fullDist - m11.w) * invD;
+        float planeSigma = max(0.02, fullDist * 0.015);
+        float invTwoPlaneSigma2 = 0.5 / (planeSigma * planeSigma);
 
-        float gw00 = (m00.z > 0.5 && m00.w >= 0.0) ? (b00 * exp(-rd00 * rd00 * 400.0)) : 0.0;
-        float gw10 = (m10.z > 0.5 && m10.w >= 0.0) ? (b10 * exp(-rd10 * rd10 * 400.0)) : 0.0;
-        float gw01 = (m01.z > 0.5 && m01.w >= 0.0) ? (b01 * exp(-rd01 * rd01 * 400.0)) : 0.0;
-        float gw11 = (m11.z > 0.5 && m11.w >= 0.0) ? (b11 * exp(-rd11 * rd11 * 400.0)) : 0.0;
+        float gwSum = 0.0;
+        float rwSum = 0.0;
+        vec3 reflAccum = vec3(0.0);
+        float weightAccum = 0.0;
+        float roughAccum = 0.0;
 
-        float rw00 = (s00.a >= 0.0 && m00.x > 0.0005) ? gw00 : 0.0;
-        float rw10 = (s10.a >= 0.0 && m10.x > 0.0005) ? gw10 : 0.0;
-        float rw01 = (s01.a >= 0.0 && m01.x > 0.0005) ? gw01 : 0.0;
-        float rw11 = (s11.a >= 0.0 && m11.x > 0.0005) ? gw11 : 0.0;
+        float bestScore = -1.0;
+        vec4 bestS = vec4(0.0, 0.0, 0.0, -1.0);
+        vec4 bestM = vec4(0.0, 0.0, 0.0, -1.0);
 
-        float gwSum = gw00 + gw10 + gw01 + gw11;
-        float rwSum = rw00 + rw10 + rw01 + rw11;
-        if (gwSum > 1e-4 && rwSum > 1e-5) {
-            wSum = rwSum;
-            refl = (s00.rgb * rw00 + s10.rgb * rw10 + s01.rgb * rw01 + s11.rgb * rw11) / rwSum;
-            weightVal = (m00.x * gw00 + m10.x * gw10 + m01.x * gw01 + m11.x * gw11) / gwSum;
-            rough = (m00.y * rw00 + m10.y * rw10 + m01.y * rw01 + m11.y * rw11) / rwSum;
+        for (int dy = 0; dy <= 1; dy++) {
+            float wy = (dy == 0) ? (1.0 - f.y) : f.y;
+            for (int dx = 0; dx <= 1; dx++) {
+                float wx = (dx == 0) ? (1.0 - f.x) : f.x;
+                ivec2 c = clamp(base + ivec2(dx, dy), ivec2(0), maxIdx);
+                vec4 m = texelFetch(uMetaTex, c, 0);
+                if (m.z <= 0.5 || m.w < 0.0) continue;
+
+                float ld = texelFetch(uGDepth, c, 0).r;
+                if (ld >= 0.99999) continue;
+
+                vec4 s = texelFetch(uReflTex, c, 0);
+                vec4 nr = texelFetch(uGNormalRough, c, 0);
+                vec3 lowViewPos = getViewPos((vec2(c) + 0.5) * invTexSize, ld);
+                vec3 lowViewN = (dot(nr.xyz, nr.xyz) > 0.01) ? normalize(mat3(uViewMat) * nr.xyz) : fullViewN;
+
+                float planeDist = abs(dot(pC - lowViewPos, lowViewN));
+                float relD = abs(fullDist - m.w) * invD;
+                float nd = max(0.0, dot(fullViewN, lowViewN));
+
+                float pw = exp(-planeDist * planeDist * invTwoPlaneSigma2);
+                float dw = exp(-relD * relD * 16.0);
+                float nw = exp(-(1.0 - nd) * 8.0);
+                float gw = wx * wy * pw * dw * nw;
+
+                gwSum += gw;
+                weightAccum += m.x * gw;
+
+                if (s.a >= 0.0 && m.x > 0.0005) {
+                    rwSum += gw;
+                    reflAccum += s.rgb * gw;
+                    roughAccum += m.y * gw;
+                }
+
+                float score = (0.05 + nw) / (0.01 + planeDist * invD + relD);
+                if (relD < 0.5 && score > bestScore) {
+                    bestScore = score;
+                    bestS = s;
+                    bestM = m;
+                }
+            }
+        }
+
+        if (gwSum > 1e-5) {
+            weightVal = weightAccum / gwSum;
+            if (rwSum > 1e-6) {
+                wSum = rwSum;
+                refl = reflAccum / rwSum;
+                rough = roughAccum / rwSum;
+            }
+        } else {
+            if (bestScore < 0.0) {
+                ivec2 center = clamp(ivec2(round(fCoord)), ivec2(0), maxIdx);
+                for (int oy = -1; oy <= 1; oy++) {
+                    for (int ox = -1; ox <= 1; ox++) {
+                        ivec2 c = clamp(center + ivec2(ox, oy), ivec2(0), maxIdx);
+                        vec4 m = texelFetch(uMetaTex, c, 0);
+                        if (m.z <= 0.5 || m.w < 0.0) continue;
+                        float ld = texelFetch(uGDepth, c, 0).r;
+                        if (ld >= 0.99999) continue;
+
+                        vec4 s = texelFetch(uReflTex, c, 0);
+                        vec4 nr = texelFetch(uGNormalRough, c, 0);
+                        vec3 lowViewPos = getViewPos((vec2(c) + 0.5) * invTexSize, ld);
+                        vec3 lowViewN = (dot(nr.xyz, nr.xyz) > 0.01) ? normalize(mat3(uViewMat) * nr.xyz) : fullViewN;
+
+                        float planeDist = abs(dot(pC - lowViewPos, lowViewN));
+                        float relD = abs(fullDist - m.w) * invD;
+                        float nd = max(0.0, dot(fullViewN, lowViewN));
+                        float score = (0.05 + exp(-(1.0 - nd) * 8.0)) / (0.01 + planeDist * invD + relD);
+                        if (relD < 0.5 && score > bestScore) {
+                            bestScore = score;
+                            bestS = s;
+                            bestM = m;
+                        }
+                    }
+                }
+            }
+            if (bestScore > 0.0) {
+                weightVal = bestM.x;
+                if (bestS.a >= 0.0 && bestM.x > 0.0005) {
+                    wSum = 1.0;
+                    refl = bestS.rgb;
+                    rough = bestM.y;
+                }
+            }
         }
     } else {
         vec4 sFast = textureLod(uReflTex, vUv, 0.0);
@@ -1705,7 +1845,7 @@ void main() {
         }
     }
 
-    float finalWeight = (wSum > 1e-5) ? clamp(weightVal * min(uIntensity, 1.0), 0.0, 1.0) : 0.0;
+    float finalWeight = (wSum > 1e-6) ? clamp(weightVal * min(uIntensity, 1.0), 0.0, 1.0) : 0.0;
     if (finalWeight <= 0.0005) discard;
 
     if (rough > 0.02 && uBlurStrength > 0.001 && uBlurLodScale > 0.001) {
@@ -1713,6 +1853,38 @@ void main() {
         vec4 blurred4 = (uBicubicBlur != 0)
             ? textureReflBicubic(uReflTex, vUv, lod)
             : textureLod(uReflTex, vUv, lod);
+
+        if (uBilateralUpsample != 0) {
+            float centerRelD = abs(fullDist - blurred4.a) / max(fullDist, 0.25);
+            if (blurred4.a < 0.0 || centerRelD > 0.15) {
+                vec2 baseSize = vec2(textureSize(uReflTex, 0));
+                vec2 mipStep = exp2(clamp(lod, 0.0, 6.0)) / max(baseSize, vec2(1.0));
+                const vec2 offs[4] = vec2[4](
+                    vec2(-1.0, -1.0), vec2( 1.0, -1.0),
+                    vec2(-1.0,  1.0), vec2( 1.0,  1.0)
+                );
+                vec3 bSum = vec3(0.0);
+                float bwSum = 0.0;
+                for (int i = 0; i < 4; i++) {
+                    vec2 suv = clamp(vUv + offs[i] * mipStep, vec2(0.001), vec2(0.999));
+                    vec4 bs = (uBicubicBlur != 0)
+                        ? textureReflBicubic(uReflTex, suv, lod)
+                        : textureLod(uReflTex, suv, lod);
+                    if (bs.a >= 0.0) {
+                        float rd = abs(fullDist - bs.a) / max(fullDist, 0.25);
+                        float bw = exp(-rd * rd * 25.0);
+                        bSum += bs.rgb * bw;
+                        bwSum += bw;
+                    }
+                }
+                if (bwSum > 1e-4) {
+                    blurred4 = vec4(bSum / bwSum, fullDist);
+                } else {
+                    blurred4 = vec4(refl, -1.0);
+                }
+            }
+        }
+
         float blurValid = smoothstep(-0.25, 0.25, blurred4.a);
         refl = mix(refl, blurred4.rgb, clamp(lod, 0.0, 1.0) * blurValid);
     }
@@ -1835,10 +2007,20 @@ void fragment() {
     float rough = rt_roughness * (rt_has_rough_tex ? sample_channel(rt_rough_tex, uv, rt_rough_channel) : 1.0);
     float metal = rt_metallic * (rt_has_metal_tex ? sample_channel(rt_metal_tex, uv, rt_metal_channel) : 1.0);
 
+    vec3 N = normalize(NORMAL);
+    if (rt_has_normal_tex && dot(TANGENT, TANGENT) > 1e-6 && dot(BINORMAL, BINORMAL) > 1e-6) {
+        vec3 nm = texture(rt_normal_tex, uv).xyz * 2.0 - 1.0;
+        nm.xy *= rt_normal_scale;
+        nm.z = sqrt(max(1.0 - dot(nm.xy, nm.xy), 0.0));
+        N = normalize(TANGENT * nm.x + BINORMAL * nm.y + N * nm.z);
+    }
+
+    vec3 V = normalize(VIEW);
+
     vec2 tex_size = vec2(textureSize(rt_refl_tex, 0));
     vec2 f_coord = SCREEN_UV * tex_size - 0.5;
     ivec2 base = ivec2(floor(f_coord));
-    vec2 f = f_coord - vec2(base);
+    vec2 f = clamp(f_coord - vec2(base), vec2(0.0), vec2(1.0));
     ivec2 max_idx = ivec2(tex_size) - 1;
 
     float full_dist = length(VERTEX);
@@ -1846,16 +2028,19 @@ void fragment() {
     vec3 refl = vec3(0.0);
 
     if (rt_bilateral_upsample) {
+        float ndotv_g = clamp(abs(dot(V, N)), 0.15, 1.0);
+        float inv_d = 1.0 / max(full_dist, 0.25);
+        float sigma_d = inv_d * ndotv_g;
+
         vec4 s00 = texelFetch(rt_refl_tex, clamp(base + ivec2(0, 0), ivec2(0), max_idx), 0);
         vec4 s10 = texelFetch(rt_refl_tex, clamp(base + ivec2(1, 0), ivec2(0), max_idx), 0);
         vec4 s01 = texelFetch(rt_refl_tex, clamp(base + ivec2(0, 1), ivec2(0), max_idx), 0);
         vec4 s11 = texelFetch(rt_refl_tex, clamp(base + ivec2(1, 1), ivec2(0), max_idx), 0);
 
-        float inv_d = 1.0 / max(full_dist, 0.25);
-        float rd00 = abs(full_dist - s00.a) * inv_d;
-        float rd10 = abs(full_dist - s10.a) * inv_d;
-        float rd01 = abs(full_dist - s01.a) * inv_d;
-        float rd11 = abs(full_dist - s11.a) * inv_d;
+        float rd00 = abs(full_dist - s00.a) * sigma_d;
+        float rd10 = abs(full_dist - s10.a) * sigma_d;
+        float rd01 = abs(full_dist - s01.a) * sigma_d;
+        float rd11 = abs(full_dist - s11.a) * sigma_d;
 
         float w00 = (s00.a >= 0.0) ? ((1.0 - f.x) * (1.0 - f.y) * exp(-rd00 * rd00 * 400.0)) : 0.0;
         float w10 = (s10.a >= 0.0) ? (      f.x  * (1.0 - f.y) * exp(-rd10 * rd10 * 400.0)) : 0.0;
@@ -1863,7 +2048,25 @@ void fragment() {
         float w11 = (s11.a >= 0.0) ? (      f.x  *       f.y  * exp(-rd11 * rd11 * 400.0)) : 0.0;
 
         w_sum = w00 + w10 + w01 + w11;
-        refl = (w_sum > 1e-4) ? (s00.rgb * w00 + s10.rgb * w10 + s01.rgb * w01 + s11.rgb * w11) / w_sum : vec3(0.0);
+        if (w_sum > 1e-5) {
+            refl = (s00.rgb * w00 + s10.rgb * w10 + s01.rgb * w01 + s11.rgb * w11) / w_sum;
+        } else {
+            ivec2 center = clamp(ivec2(floor(f_coord + 0.5)), ivec2(0), max_idx);
+            float best_rd = 0.5;
+            for (int oy = -1; oy <= 1; oy++) {
+                for (int ox = -1; ox <= 1; ox++) {
+                    vec4 bs = texelFetch(rt_refl_tex, clamp(center + ivec2(ox, oy), ivec2(0), max_idx), 0);
+                    if (bs.a >= 0.0) {
+                        float brd = abs(full_dist - bs.a) * inv_d;
+                        if (brd < best_rd) {
+                            best_rd = brd;
+                            refl = bs.rgb;
+                            w_sum = 1.0;
+                        }
+                    }
+                }
+            }
+        }
     } else {
         vec4 s_fast = textureLod(rt_refl_tex, SCREEN_UV, 0.0);
         w_sum = (s_fast.a >= 0.0) ? 1.0 : 0.0;
@@ -1875,19 +2078,10 @@ void fragment() {
         vec4 blurred4 = rt_bicubic_blur
             ? texture_refl_bicubic(rt_refl_tex, SCREEN_UV, lod)
             : textureLod(rt_refl_tex, SCREEN_UV, lod);
-        float blur_valid = smoothstep(-0.25, 0.25, blurred4.a);
+        float blur_rel_d = abs(full_dist - blurred4.a) / max(full_dist, 0.25);
+        float blur_valid = smoothstep(-0.25, 0.25, blurred4.a) * (rt_bilateral_upsample ? exp(-blur_rel_d * blur_rel_d * 16.0) : 1.0);
         refl = mix(refl, blurred4.rgb, clamp(lod, 0.0, 1.0) * blur_valid);
     }
-
-    vec3 N = normalize(NORMAL);
-    if (rt_has_normal_tex && dot(TANGENT, TANGENT) > 1e-6 && dot(BINORMAL, BINORMAL) > 1e-6) {
-        vec3 nm = texture(rt_normal_tex, uv).xyz * 2.0 - 1.0;
-        nm.xy *= rt_normal_scale;
-        nm.z = sqrt(max(1.0 - dot(nm.xy, nm.xy), 0.0));
-        N = normalize(TANGENT * nm.x + BINORMAL * nm.y + N * nm.z);
-    }
-
-    vec3 V = normalize(VIEW);
     float ndotv = clamp(dot(N, V), 0.0, 1.0);
     vec3 F0 = mix(vec3(0.08 * rt_specular), albedo, metal);
     vec3 F90 = mix(max(vec3(1.0 - rough), F0), vec3(1.0), metal);
@@ -1948,6 +2142,7 @@ void RTReflections::cleanup_gl_resources() {
     if (sh_program) { glDeleteProgram(sh_program); sh_program = 0; }
     if (reconstruct_program) { glDeleteProgram(reconstruct_program); reconstruct_program = 0; }
     if (denoise_program) { glDeleteProgram(denoise_program); denoise_program = 0; }
+    if (mipmap_program) { glDeleteProgram(mipmap_program); mipmap_program = 0; }
     if (composite_program) { glDeleteProgram(composite_program); composite_program = 0; }
 
     if (rt_work_a) { glDeleteTextures(1, &rt_work_a); rt_work_a = 0; }
@@ -2867,7 +3062,7 @@ void RTReflections::attach_next_pass(Ref<SpatialMaterial> smat) {
     int cull_mode = respect_material_cull_mode ? CLAMP((int)smat->get_cull_mode(), 0, 2) : 0;
     if (shared_next_pass_shaders[cull_mode].is_null()) {
         static const char *cull_modes[3] = { "cull_back", "cull_front", "cull_disabled" };
-        char code_buf[8192];
+        char code_buf[16384];
         std::snprintf(code_buf, sizeof(code_buf), GODOT_NEXT_PASS_SHADER_TEMPLATE, cull_modes[cull_mode]);
         shared_next_pass_shaders[cull_mode].instance();
         shared_next_pass_shaders[cull_mode]->set_code(String::utf8(code_buf));
@@ -3613,8 +3808,9 @@ bool RTReflections::init_gl_extensions_and_shaders() {
     rt_program = GL43EffectHelpers::link_compute_program(rt_src.utf8().get_data(), "RTReflections", "Compute");
     reconstruct_program = GL43EffectHelpers::link_compute_program(RECONSTRUCT_COMPUTE_GLSL, "RTReflections", "Reconstruct");
     denoise_program = GL43EffectHelpers::link_compute_program(DENOISE_COMPUTE_GLSL, "RTReflections", "Denoise");
+    mipmap_program = GL43EffectHelpers::link_compute_program(REFL_MIPMAP_COMPUTE_GLSL, "RTReflections", "Mipmap");
     composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), COMPOSITE_FRAG_GLSL, "RTReflections", "Composite");
-    if (!gbuf_program || !sh_program || !rt_program || !reconstruct_program || !denoise_program || !composite_program) return false;
+    if (!gbuf_program || !sh_program || !rt_program || !reconstruct_program || !denoise_program || !mipmap_program || !composite_program) return false;
 
     glGenSamplers(1, &pano_sampler_mip);
     glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_WRAP_S, GL_REPEAT);
@@ -3711,12 +3907,15 @@ void RTReflections::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_
         return;
     }
 
+    float view_mat[16] = {};
     {
         MutexLock lock(scene_mutex);
         if (!snapshot.valid || snapshot.color_tex_rid != p_ctx.color_tex_rid) {
             return;
         }
+        std::memcpy(view_mat, snapshot.view_mat, sizeof(view_mat));
     }
+    if (gbuf_normal_rough == 0 || gbuf_depth == 0) return;
 
     RasterizerStorageGLES3 *rs = dynamic_cast<RasterizerStorageGLES3 *>(VSG::storage);
     if (!rs) return;
@@ -3739,12 +3938,21 @@ void RTReflections::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_
     glBindTexture(GL_TEXTURE_2D, p_ctx.depth_tex_id);
     glUniform1i(glGetUniformLocation(composite_program, "uDepthTex"), 2);
 
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, gbuf_normal_rough);
+    glUniform1i(glGetUniformLocation(composite_program, "uGNormalRough"), 3);
+
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, gbuf_depth);
+    glUniform1i(glGetUniformLocation(composite_program, "uGDepth"), 4);
+
     glUniform1f(glGetUniformLocation(composite_program, "uIntensity"), reflection_intensity);
     glUniform1f(glGetUniformLocation(composite_program, "uBlurStrength"), blur_strength);
     glUniform1f(glGetUniformLocation(composite_program, "uBlurLodScale"), blur_lod_scale);
     glUniform1i(glGetUniformLocation(composite_program, "uBicubicBlur"), reflection_filtering == FILTER_BICUBIC ? 1 : 0);
     glUniform1i(glGetUniformLocation(composite_program, "uBilateralUpsample"), bilateral_upsample ? 1 : 0);
     glUniformMatrix4fv(glGetUniformLocation(composite_program, "uInvProj"), 1, GL_FALSE, p_ctx.inv_proj_mat);
+    glUniformMatrix4fv(glGetUniformLocation(composite_program, "uViewMat"), 1, GL_FALSE, view_mat);
 
     glEnable(GL_BLEND);
     glBlendEquation(GL_FUNC_ADD);
@@ -4119,7 +4327,36 @@ void RTReflections::_on_frame_pre_draw() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glGenerateMipmap(GL_TEXTURE_2D);
+
+    if (snapshot.viewport_w > 1 || snapshot.viewport_h > 1) {
+        GLint mip1_w = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 1, GL_TEXTURE_WIDTH, &mip1_w);
+        if (mip1_w <= 0) {
+            glGenerateMipmap(GL_TEXTURE_2D);
+        }
+        if (mipmap_program != 0) {
+            glUseProgram(mipmap_program);
+            glUniform1i(glGetUniformLocation(mipmap_program, "uSrcTex"), 0);
+            GLint loc_src_lvl = glGetUniformLocation(mipmap_program, "uSrcLevel");
+
+            int lw = snapshot.viewport_w;
+            int lh = snapshot.viewport_h;
+            int level = 0;
+            while (lw > 1 || lh > 1) {
+                int nw = MAX(1, lw >> 1);
+                int nh = MAX(1, lh >> 1);
+                gl43_ctx->bind_image_texture(0, godot_tex->tex_id, level + 1, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                glUniform1i(loc_src_lvl, level);
+                gl43_ctx->dispatch_compute((GLuint)((nw + 7) / 8), (GLuint)((nh + 7) / 8), 1);
+                gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+                lw = nw;
+                lh = nh;
+                level++;
+            }
+        } else {
+            glGenerateMipmap(GL_TEXTURE_2D);
+        }
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
 
     for (int i = 0; i < 8; i++) {

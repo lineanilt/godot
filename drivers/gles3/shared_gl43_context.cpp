@@ -314,10 +314,8 @@ bool SharedGL43Context::initialize() {
 		return false;
 	}
 
-	unsigned long test_draw = draw_drawable;
-	unsigned long test_read = read_drawable;
-	bool bound = (fn_make_current(dpy, test_draw, test_read, ctx43) != 0);
-	if (!bound && fn_create_pbuf) {
+	bool bound = false;
+	if (fn_create_pbuf) {
 		const int pbuf_attribs[] = {
 			GLX_PBUFFER_WIDTH_EXT, 1,
 			GLX_PBUFFER_HEIGHT_EXT, 1,
@@ -327,7 +325,19 @@ bool SharedGL43Context::initialize() {
 		if (pbuffer) {
 			use_pbuffer = true;
 			bound = (fn_make_current(dpy, pbuffer, pbuffer, ctx43) != 0);
+			if (!bound) {
+				use_pbuffer = false;
+				if (fn_destroy_pbuf) {
+					fn_destroy_pbuf(dpy, pbuffer);
+				}
+				pbuffer = 0;
+			}
 		}
+	}
+	if (!bound) {
+		unsigned long test_draw = draw_drawable;
+		unsigned long test_read = read_drawable;
+		bound = (fn_make_current(dpy, test_draw, test_read, ctx43) != 0);
 	}
 
 	if (!bound) {

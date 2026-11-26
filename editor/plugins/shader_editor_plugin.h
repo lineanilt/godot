@@ -47,8 +47,11 @@ class ShaderTextEditor : public CodeTextEditor {
 
 	Ref<Shader> shader;
 	Ref<GLSLShader> glsl_shader;
+	bool glsl_local_error = false;
 
 	void _check_shader_mode();
+	void _apply_glsl_compile_error(const String &p_error, int p_line, int p_column);
+	void _on_glsl_compile_error(const String &p_error, int p_line, int p_column);
 
 protected:
 	static void _bind_methods();

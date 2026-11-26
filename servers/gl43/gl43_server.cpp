@@ -582,6 +582,13 @@ bool GL43Server::is_available() const {
 #endif
 }
 
+void GL43Server::notify_glsl_shader_compiled(RID p_shader, const String &p_error, int p_line, int p_column) {
+	if (gl_finished || !p_shader.is_valid()) {
+		return;
+	}
+	call_deferred("emit_signal", "glsl_shader_compiled", p_shader, p_error, p_line, p_column);
+}
+
 String GL43Server::get_last_error() const {
 	MutexLock lock(data_mutex);
 	return last_error;
@@ -706,8 +713,69 @@ void GL43Server::_compile_shader_gl(RID p_rid, const String &p_code) {
 		return;
 	}
 
-	String trimmed = p_code.strip_edges(true, false);
-	String final_src = trimmed.begins_with("#version") ? p_code : (String("#version 430 core\n") + p_code);
+	String effective_code = p_code;
+	if (p_code.find("[compute]") != -1 || p_code.find("[vertex]") != -1 || p_code.find("[fragment]") != -1) {
+		String shared_header;
+		String comp_body;
+		bool has_compute = false;
+		int cur_sec = 0; // 0 = shared, 1 = vertex, 2 = fragment, 3 = compute
+		Vector<String> lines = p_code.split("\n");
+		for (int i = 0; i < lines.size(); i++) {
+			String tr = lines[i].strip_edges();
+			if (tr == "[compute]") {
+				has_compute = true;
+				cur_sec = 3;
+				continue;
+			} else if (tr == "[vertex]") {
+				cur_sec = 1;
+				continue;
+			} else if (tr == "[fragment]") {
+				cur_sec = 2;
+				continue;
+			}
+			if (cur_sec == 0) {
+				shared_header += lines[i] + "\n";
+			} else if (cur_sec == 3) {
+				comp_body += lines[i] + "\n";
+			}
+		}
+
+		if (!has_compute || comp_body.strip_edges().empty()) {
+			String err_msg = "GL43Server: GLSL source contains section markers without a non-empty [compute] section.";
+			ERR_PRINT(err_msg);
+			MutexLock lock(data_mutex);
+			last_error = err_msg;
+			ShaderEntry *entry = shader_owner.getornull(p_rid);
+			if (entry) {
+				entry->log = err_msg;
+				entry->valid = false;
+			}
+			return;
+		}
+		effective_code = shared_header + comp_body;
+	}
+
+	String ver_line;
+	String rest_code;
+	Vector<String> code_lines = effective_code.split("\n");
+	for (int i = 0; i < code_lines.size(); i++) {
+		String tr = code_lines[i].strip_edges();
+		if (tr.begins_with("#version")) {
+			if (ver_line.empty()) {
+				Vector<String> parts = tr.split(" ", false);
+				int ver_num = (parts.size() >= 2) ? parts[1].to_int() : 0;
+				if (ver_num >= 430) {
+					ver_line = tr + "\n";
+				}
+			}
+			continue;
+		}
+		rest_code += code_lines[i] + "\n";
+	}
+	if (ver_line.empty()) {
+		ver_line = "#version 430 core\n";
+	}
+	String final_src = ver_line + "#define COMPUTE\n" + rest_code;
 	CharString utf8 = final_src.utf8();
 	const char *src_ptr = utf8.get_data();
 
@@ -1738,6 +1806,58 @@ PoolByteArray GL43Server::pack_vec3_as_vec4(const PoolVector3Array &p_vectors, f
 // TEXTURES & IMAGE LOAD/STORE
 // =========================================================
 
+bool GL43Server::resolve_own_texture(RID p_rid, uint32_t &r_tex_id, uint32_t &r_target, uint32_t &r_internal_fmt, int *r_w, int *r_h, int *r_d) const {
+#ifdef GL43_BACKEND_SUPPORTED
+	if (!p_rid.is_valid()) {
+		return false;
+	}
+	MutexLock lock(data_mutex);
+	if (!texture_owner.owns(p_rid)) {
+		return false;
+	}
+	const TextureEntry *own = texture_owner.getornull(p_rid);
+	if (!own || own->tex_id == 0) {
+		return false;
+	}
+	r_tex_id = own->tex_id;
+	r_target = own->target;
+	r_internal_fmt = own->internal_format;
+	if (r_w) {
+		*r_w = own->width;
+	}
+	if (r_h) {
+		*r_h = own->height;
+	}
+	if (r_d) {
+		*r_d = own->depth;
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool GL43Server::resolve_own_buffer(RID p_rid, uint32_t &r_buffer_id, uint32_t &r_target) const {
+#ifdef GL43_BACKEND_SUPPORTED
+	if (!p_rid.is_valid()) {
+		return false;
+	}
+	MutexLock lock(data_mutex);
+	if (!buffer_owner.owns(p_rid)) {
+		return false;
+	}
+	const BufferEntry *own = buffer_owner.getornull(p_rid);
+	if (!own || own->buffer == 0) {
+		return false;
+	}
+	r_buffer_id = own->buffer;
+	r_target = own->target;
+	return true;
+#else
+	return false;
+#endif
+}
+
 bool GL43Server::_resolve_texture(const Variant &p_tex_or_rid, uint32_t &r_tex_id, uint32_t &r_target, uint32_t &r_internal_fmt, int &r_w, int &r_h, int &r_d) const {
 #ifdef GL43_BACKEND_SUPPORTED
 	RID rid;
@@ -1778,7 +1898,7 @@ bool GL43Server::_resolve_texture(const Variant &p_tex_or_rid, uint32_t &r_tex_i
 	if (gt) {
 		gt = gt->get_ptr();
 	}
-	if (!gt || gt->tex_id == 0) {
+	if (!gt || !gt->active || gt->tex_id == 0) {
 		return false;
 	}
 
@@ -2645,6 +2765,8 @@ void GL43Server::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("free_rid", "rid"), &GL43Server::free_rid);
 	ClassDB::bind_method(D_METHOD("is_rid_valid", "rid"), &GL43Server::is_rid_valid);
 	ClassDB::bind_method(D_METHOD("_on_frame_pre_draw"), &GL43Server::_on_frame_pre_draw);
+
+	ADD_SIGNAL(MethodInfo("glsl_shader_compiled", PropertyInfo(Variant::_RID, "shader"), PropertyInfo(Variant::STRING, "error"), PropertyInfo(Variant::INT, "line"), PropertyInfo(Variant::INT, "column")));
 
 	BIND_ENUM_CONSTANT(USAGE_DYNAMIC);
 	BIND_ENUM_CONSTANT(USAGE_STATIC);

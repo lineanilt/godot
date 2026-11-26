@@ -544,8 +544,22 @@ public:
 		bool uses_vertex_time;
 		bool uses_fragment_time;
 
+		enum ComputeDispatchMode {
+			COMPUTE_DISPATCH_AUTO = 0,
+			COMPUTE_DISPATCH_GROUPS = 1,
+			COMPUTE_DISPATCH_SIZE = 2,
+			COMPUTE_DISPATCH_VIEWPORT = 3,
+			COMPUTE_DISPATCH_IMAGE = 4,
+		};
+
 		bool is_raw_glsl;
 		GLuint raw_program;
+		GLuint raw_compute_program;
+		bool raw_compute_valid;
+		int raw_compute_local_size[3];
+		ComputeDispatchMode raw_compute_dispatch_mode;
+		int raw_compute_dispatch_dims[3];
+		bool raw_compute_once;
 
 		struct RawUniform {
 			StringName name;
@@ -553,42 +567,215 @@ public:
 			GLenum gl_type;
 			ShaderLanguage::DataType sl_type;
 			int tex_unit;
+			int img_unit;
+			int tex_slot;
 			int array_size;
+			bool is_array;
+			Variant::Type variant_type;
+			PropertyHint prop_hint;
+			String prop_hint_string;
+			Variant default_value;
 		};
 		Vector<RawUniform> raw_uniforms;
+		int raw_sampler_count;
+		int raw_image_count;
+
+		Vector<RawUniform> raw_compute_uniforms;
+		int raw_compute_sampler_count;
+		int raw_compute_image_count;
+
+		struct RawComputeSSBO {
+			struct Variable {
+				StringName param_name;
+				StringName var_name;
+				GLenum gl_type = 0;
+				int offset = 0;
+				int array_size = 1;
+				int array_stride = 0;
+				int matrix_stride = 0;
+				int top_level_array_size = 1;
+				int top_level_array_stride = 0;
+				bool is_array = false;
+				bool is_unsized_array = false;
+				Variant::Type variant_type = Variant::NIL;
+				Variant::Type element_variant_type = Variant::NIL;
+				PropertyHint prop_hint = PROPERTY_HINT_NONE;
+				String prop_hint_string;
+				Variant default_value;
+				Variant element_default;
+			};
+			StringName name;
+			int binding = 0;
+			int buffer_data_size = 0;
+			Vector<Variable> variables;
+		};
+		Vector<RawComputeSSBO> raw_compute_ssbos;
 
 		struct RawBuiltins {
-			GLint projection_matrix;
-			GLint inv_projection_matrix;
-			GLint view_matrix;
-			GLint camera_matrix;
-			GLint model_matrix;
-			GLint mvp_matrix;
-			GLint normal_matrix;
-			GLint camera_position;
-			GLint time;
-			GLint viewport_size;
+			// Matrices
+			GLint projection_matrix = -1;
+			GLint inv_projection_matrix = -1;
+			GLint view_matrix = -1;
+			GLint camera_matrix = -1;
+			GLint view_projection_matrix = -1;
+			GLint inv_view_projection_matrix = -1;
+			GLint model_matrix = -1;
+			GLint inv_model_matrix = -1;
+			GLint modelview_matrix = -1;
+			GLint inv_modelview_matrix = -1;
+			GLint mvp_matrix = -1;
+			GLint normal_matrix = -1;
+			GLint view_normal_matrix = -1;
+
+			// Camera & Object
+			GLint camera_position = -1;
+			GLint camera_direction = -1;
+			GLint camera_up = -1;
+			GLint camera_right = -1;
+			GLint object_position = -1;
+			GLint object_scale = -1;
+			GLint z_near = -1;
+			GLint z_far = -1;
+			GLint fov = -1;
+			GLint aspect = -1;
+			GLint is_orthogonal = -1;
+
+			// Time, Frame & Viewport
+			GLint time = -1;
+			GLint time_sin = -1;
+			GLint time_cos = -1;
+			GLint delta_time = -1;
+			GLint frame_count = -1;
+			bool frame_count_is_uint = false;
+			GLint viewport_size = -1;
+			GLint screen_pixel_size = -1;
+
+			// Render State & Instance Flags
+			GLint layer_mask = -1;
+			bool layer_mask_is_uint = false;
+			GLint is_alpha_pass = -1;
+			GLint is_reverse_cull = -1;
+			GLint is_mirror = -1;
+			GLint is_hdr = -1;
+			GLint output_is_srgb = -1;
+
+			// Built-in Scene & G-Buffer Textures
+			GLint screen_texture = -1;
+			GLint depth_texture = -1;
+			GLint diffuse_texture = -1;
+			GLint specular_texture = -1;
+			GLint normal_texture = -1;
+			GLint sss_texture = -1;
+			GLint custom_texture = -1;
+			GLint sln_texture = -1;
 		} raw_builtins;
+
+		struct RawComputeBuiltins {
+			// Compute-Exclusive Dispatch & Invocation Built-ins
+			GLint dispatch_size = -1;
+			GLenum dispatch_size_type = 0;
+			GLint workgroup_count = -1;
+			GLenum workgroup_count_type = 0;
+			GLint local_size = -1;
+			GLenum local_size_type = 0;
+			GLint total_invocations = -1;
+			GLenum total_invocations_type = 0;
+			GLint compute_pixel_size = -1;
+			GLint dispatch_count = -1;
+			bool dispatch_count_is_uint = false;
+			GLint is_first_dispatch = -1;
+			GLint random_seed = -1;
+			GLenum random_seed_type = 0;
+
+			// Compute-Exclusive Writable Scene & G-Buffer Images
+			GLint screen_image = -1;
+			GLint diffuse_image = -1;
+			GLint specular_image = -1;
+			GLint normal_image = -1;
+			GLint sss_image = -1;
+			GLint custom_image = -1;
+			GLint sln_image = -1;
+
+			// Matrices
+			GLint projection_matrix = -1;
+			GLint inv_projection_matrix = -1;
+			GLint view_matrix = -1;
+			GLint camera_matrix = -1;
+			GLint view_projection_matrix = -1;
+			GLint inv_view_projection_matrix = -1;
+			GLint model_matrix = -1;
+			GLint inv_model_matrix = -1;
+			GLint modelview_matrix = -1;
+			GLint inv_modelview_matrix = -1;
+			GLint mvp_matrix = -1;
+			GLint normal_matrix = -1;
+			GLint view_normal_matrix = -1;
+
+			// Camera & Object
+			GLint camera_position = -1;
+			GLint camera_direction = -1;
+			GLint camera_up = -1;
+			GLint camera_right = -1;
+			GLint object_position = -1;
+			GLint object_scale = -1;
+			GLint z_near = -1;
+			GLint z_far = -1;
+			GLint fov = -1;
+			GLint aspect = -1;
+			GLint is_orthogonal = -1;
+
+			// Time, Frame & Viewport
+			GLint time = -1;
+			GLint time_sin = -1;
+			GLint time_cos = -1;
+			GLint delta_time = -1;
+			GLint frame_count = -1;
+			bool frame_count_is_uint = false;
+			GLint viewport_size = -1;
+			GLint screen_pixel_size = -1;
+
+			// Render State & Instance Flags
+			GLint layer_mask = -1;
+			bool layer_mask_is_uint = false;
+			GLint is_alpha_pass = -1;
+			GLint is_reverse_cull = -1;
+			GLint is_mirror = -1;
+			GLint is_hdr = -1;
+			GLint output_is_srgb = -1;
+
+			// Built-in Scene & G-Buffer Textures (Read-only Samplers)
+			GLint screen_texture = -1;
+			GLint depth_texture = -1;
+			GLint diffuse_texture = -1;
+			GLint specular_texture = -1;
+			GLint normal_texture = -1;
+			GLint sss_texture = -1;
+			GLint custom_texture = -1;
+			GLint sln_texture = -1;
+		} raw_compute_builtins;
 
 		Shader() :
 				dirty_list(this) {
 			shader = nullptr;
-			ubo_size = 0;
-			valid = false;
 			custom_code_id = 0;
+			valid = false;
 			version = 1;
 			is_raw_glsl = false;
 			raw_program = 0;
-			raw_builtins.projection_matrix = -1;
-			raw_builtins.inv_projection_matrix = -1;
-			raw_builtins.view_matrix = -1;
-			raw_builtins.camera_matrix = -1;
-			raw_builtins.model_matrix = -1;
-			raw_builtins.mvp_matrix = -1;
-			raw_builtins.normal_matrix = -1;
-			raw_builtins.camera_position = -1;
-			raw_builtins.time = -1;
-			raw_builtins.viewport_size = -1;
+			raw_compute_program = 0;
+			raw_compute_valid = false;
+			raw_compute_local_size[0] = 1;
+			raw_compute_local_size[1] = 1;
+			raw_compute_local_size[2] = 1;
+			raw_compute_dispatch_mode = COMPUTE_DISPATCH_AUTO;
+			raw_compute_dispatch_dims[0] = 1;
+			raw_compute_dispatch_dims[1] = 1;
+			raw_compute_dispatch_dims[2] = 1;
+			raw_compute_once = false;
+			raw_sampler_count = 0;
+			raw_image_count = 0;
+			raw_compute_sampler_count = 0;
+			raw_compute_image_count = 0;
 		}
 	};
 

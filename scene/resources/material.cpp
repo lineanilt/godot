@@ -158,7 +158,9 @@ void ShaderMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
 			PropertyInfo pi = E->get();
 			if (pi.usage & PROPERTY_USAGE_GROUP) {
 				pi.name = pi.name.replace_first("shader_param/", "");
-				pi.hint_string = "shader_param/";
+				if (!pi.hint_string.begins_with("shader_param/")) {
+					pi.hint_string = "shader_param/";
+				}
 
 				// Drop the default empty "Shader Param" header if followed immediately by a custom group
 				if (first_group && pi.name == "Shader Param") {

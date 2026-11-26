@@ -66,7 +66,7 @@ RTGI::RTGI() {
 }
 
 RTGI::~RTGI() {
-	_free_vs_resources();
+	_unregister_scene_hook();
 	_cleanup_gl_resources();
 }
 
@@ -391,7 +391,7 @@ void RTGI::_validate_property(PropertyInfo &property) const {
 void RTGI::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
-			_create_vs_resources();
+			_register_scene_hook();
 			set_process(true);
 			bvh_dirty = true;
 			sky_sh_dirty = true;
@@ -404,7 +404,7 @@ void RTGI::_notification(int p_what) {
 			if (VisualServer::get_singleton() && VisualServer::get_singleton()->is_connected("frame_pre_draw", this, "_on_frame_pre_draw")) {
 				VisualServer::get_singleton()->disconnect("frame_pre_draw", this, "_on_frame_pre_draw");
 			}
-			_free_vs_resources();
+			_unregister_scene_hook();
 		} break;
 
 		case NOTIFICATION_PROCESS: {
@@ -440,31 +440,28 @@ GL43Raytracer::SimplificationConfig RTGI::_get_simplification_config() const {
 	return cfg;
 }
 
-void RTGI::_create_vs_resources() {
-	if (vs_resources_created || !VisualServer::get_singleton()) {
+void RTGI::_register_scene_hook() {
+	if (hook_registered) {
 		return;
 	}
-	composite_shader.instance();
-	composite_shader->set_code(RTGIShaders::COMPOSITE_CANVAS_SHADER);
-	vs_resources_created = true;
+	GL43EffectHelpers::register_scene_hook(this, GL43EffectHelpers::HOOK_PRE_SCREEN_TEXTURE, 5, [this](const GL43EffectHelpers::SceneHookContext &p_ctx) {
+		_on_scene_hook(p_ctx);
+	});
+	hook_registered = true;
 }
 
-void RTGI::_free_vs_resources() {
-	if (!vs_resources_created) {
+void RTGI::_unregister_scene_hook() {
+	if (!hook_registered) {
 		return;
 	}
-	for (auto &kv : viewport_states) {
-		kv.second.overlay.destroy();
-		kv.second.history_valid = false;
-	}
-	viewport_states.clear();
-	composite_shader.unref();
-	vs_resources_created = false;
+	GL43EffectHelpers::unregister_scene_hooks(this);
+	hook_registered = false;
+	_detach_all_viewports();
 }
 
 void RTGI::_detach_all_viewports() {
 	for (auto &kv : viewport_states) {
-		kv.second.overlay.detach();
+		kv.second.active_composite = false;
 		kv.second.history_valid = false;
 	}
 }
@@ -479,7 +476,10 @@ RTGI::ViewportRenderState &RTGI::_get_or_create_vp_state(Viewport *p_vp) {
 		st.gi_normal_texture.instance();
 		it = viewport_states.emplace(key, std::move(st)).first;
 	}
-	it->second.overlay.ensure_attached(p_vp, composite_shader, -129, -64, auto_composite);
+	if (VisualServer::get_singleton()) {
+		it->second.color_tex_rid = VisualServer::get_singleton()->viewport_get_texture(p_vp->get_viewport_rid(), VS::VIEWPORT_TEXTURE_BUFFER_COLOR);
+	}
+	it->second.active_composite = auto_composite;
 	it->second.last_seen = vp_collect_counter;
 	return it->second;
 }
@@ -487,10 +487,9 @@ RTGI::ViewportRenderState &RTGI::_get_or_create_vp_state(Viewport *p_vp) {
 void RTGI::_prune_stale_viewports() {
 	for (auto it = viewport_states.begin(); it != viewport_states.end(); ) {
 		if (it->second.last_seen != vp_collect_counter) {
-			it->second.overlay.detach();
+			it->second.active_composite = false;
 			it->second.history_valid = false;
 			if (vp_collect_counter - it->second.last_seen > 60ULL) {
-				it->second.overlay.destroy();
 				if (gl_ready && gl_thread_id == Thread::get_caller_id()) {
 					SharedGL43Context::ScopedScope gl43;
 					if (gl43.is_active()) {
@@ -695,39 +694,6 @@ void RTGI::_collect_scene_snapshot() {
 		CameraMatrix v_view, v_proj, v_vp, v_inv_proj, v_inv_vp;
 		GL43EffectHelpers::compute_camera_matrices(vcam, vsz, v_view, v_proj, v_vp, v_inv_proj, v_inv_vp);
 
-		Ref<World> vp_world = vp->find_world();
-		if (vp_world.is_null()) vp_world = my_vp->find_world();
-		Ref<Environment> vp_env = vp_world.is_valid() ? vp_world->get_environment() : Ref<Environment>();
-		if (vp_env.is_null() && vp_world.is_valid()) vp_env = vp_world->get_fallback_environment();
-
-		int tm_mode = 0;
-		float tm_exp = 1.0f;
-		float tm_white = 1.0f;
-		if (vp_env.is_valid()) {
-			tm_mode = (int)vp_env->get_tonemapper();
-			tm_exp = vp_env->get_tonemap_exposure();
-			tm_white = vp_env->get_tonemap_white();
-		}
-
-		if (vst.overlay.material.is_valid()) {
-			vst.overlay.material->set_shader_param("u_gi_tex", vst.gi_texture);
-			vst.overlay.material->set_shader_param("u_albedo_tex", vst.gi_albedo_texture);
-			vst.overlay.material->set_shader_param("u_full_normal_tex", vst.gi_normal_texture);
-			vst.overlay.material->set_shader_param("u_intensity", gi_intensity);
-			vst.overlay.material->set_shader_param("u_bilateral_upsample", (bilateral_upsample && resolution_scale < 0.99f) ? 1.0f : 0.0f);
-			vst.overlay.material->set_shader_param("u_keep_3d_linear", vp->get_keep_3d_linear() ? 1.0f : 0.0f);
-			vst.overlay.material->set_shader_param("u_vflip", vp->get_vflip() ? 1.0f : 0.0f);
-			vst.overlay.material->set_shader_param("u_tonemap_mode", tm_mode);
-			vst.overlay.material->set_shader_param("u_tonemap_exposure", tm_exp);
-			vst.overlay.material->set_shader_param("u_tonemap_white", tm_white);
-			vst.overlay.material->set_shader_param("u_hdr", vp->get_hdr() ? 1 : 0);
-			vst.overlay.material->set_shader_param("u_debug_mode", (int)debug_mode);
-			vst.overlay.material->set_shader_param("u_inv_proj_0", Plane(v_inv_proj.matrix[0][0], v_inv_proj.matrix[0][1], v_inv_proj.matrix[0][2], v_inv_proj.matrix[0][3]));
-			vst.overlay.material->set_shader_param("u_inv_proj_1", Plane(v_inv_proj.matrix[1][0], v_inv_proj.matrix[1][1], v_inv_proj.matrix[1][2], v_inv_proj.matrix[1][3]));
-			vst.overlay.material->set_shader_param("u_inv_proj_2", Plane(v_inv_proj.matrix[2][0], v_inv_proj.matrix[2][1], v_inv_proj.matrix[2][2], v_inv_proj.matrix[2][3]));
-			vst.overlay.material->set_shader_param("u_inv_proj_3", Plane(v_inv_proj.matrix[3][0], v_inv_proj.matrix[3][1], v_inv_proj.matrix[3][2], v_inv_proj.matrix[3][3]));
-		}
-
 		ViewportSnapshot vsnap;
 		vsnap.vp_id = vp->get_viewport_rid().get_id();
 		vsnap.vp_rid = vp->get_viewport_rid();
@@ -740,14 +706,7 @@ void RTGI::_collect_scene_snapshot() {
 		vsnap.cam_pos[2] = (float)vxf.origin.z;
 		GL43EffectHelpers::camera_matrix_to_float16(v_vp, vsnap.view_proj_mat);
 		GL43EffectHelpers::camera_matrix_to_float16(v_inv_vp, vsnap.inv_view_proj);
-		GL43EffectHelpers::camera_matrix_to_float16(v_inv_proj, vsnap.inv_proj_mat);
 		std::memcpy(vsnap.cam_frustum_planes, all_frustums[vi].data(), sizeof(vsnap.cam_frustum_planes));
-		vsnap.tonemap_mode = tm_mode;
-		vsnap.tonemap_exposure = tm_exp;
-		vsnap.tonemap_white = tm_white;
-		vsnap.hdr = vp->get_hdr();
-		vsnap.keep_3d_linear = vp->get_keep_3d_linear();
-		vsnap.vflip = vp->get_vflip();
 		snapshot.viewports.push_back(vsnap);
 	}
 	_prune_stale_viewports();
@@ -1172,8 +1131,9 @@ bool RTGI::_init_gl_resources() {
 	rt_program = GL43EffectHelpers::link_compute_program(rt_src.utf8().get_data(), "RTGI", "RaytraceGI");
 	reconstruct_program = GL43EffectHelpers::link_compute_program(RTGIShaders::RECONSTRUCT_COMPUTE_GLSL, "RTGI", "Reconstruct");
 	denoise_program = GL43EffectHelpers::link_compute_program(RTGIShaders::DENOISE_COMPUTE_GLSL, "RTGI", "Denoise");
+	composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), RTGIShaders::COMPOSITE_FRAG_GLSL, "RTGI", "Composite");
 
-	if (!gbuf_program || !downsample_gbuf_program || !sh_program || !volume_program || !volume_filter_program || !rt_program || !reconstruct_program || !denoise_program) {
+	if (!gbuf_program || !downsample_gbuf_program || !sh_program || !volume_program || !volume_filter_program || !rt_program || !reconstruct_program || !denoise_program || !composite_program) {
 		return false;
 	}
 
@@ -1251,6 +1211,7 @@ void RTGI::_cleanup_gl_resources() {
 	if (rt_program) { glDeleteProgram(rt_program); rt_program = 0; }
 	if (reconstruct_program) { glDeleteProgram(reconstruct_program); reconstruct_program = 0; }
 	if (denoise_program) { glDeleteProgram(denoise_program); denoise_program = 0; }
+	if (composite_program) { glDeleteProgram(composite_program); composite_program = 0; }
 
 	if (vol_hist_tex[0]) { glDeleteTextures(1, &vol_hist_tex[0]); vol_hist_tex[0] = 0; }
 	if (vol_hist_tex[1]) { glDeleteTextures(1, &vol_hist_tex[1]); vol_hist_tex[1] = 0; }
@@ -1354,8 +1315,81 @@ void RTGI::_ensure_work_textures(ViewportRenderState &r_state, int p_w, int p_h,
 	glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+void RTGI::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_ctx) {
+	if (!enabled || !auto_composite || !is_inside_tree() || !gl_ready || composite_program == 0) {
+		return;
+	}
+	if (Engine::get_singleton()->is_editor_hint() && !editor_preview) {
+		return;
+	}
+
+	RasterizerStorageGLES3 *rs = dynamic_cast<RasterizerStorageGLES3 *>(VSG::storage);
+	if (!rs) return;
+
+	RID gi_rid;
+	RID alb_rid;
+	RID norm_rid;
+	{
+		MutexLock lock(scene_mutex);
+		if (!snapshot.valid) return;
+		for (const auto &kv : viewport_states) {
+			if (kv.second.color_tex_rid == p_ctx.color_tex_rid && kv.second.active_composite &&
+					kv.second.gi_texture.is_valid() && kv.second.gi_albedo_texture.is_valid() && kv.second.gi_normal_texture.is_valid()) {
+				gi_rid = kv.second.gi_texture->get_rid();
+				alb_rid = kv.second.gi_albedo_texture->get_rid();
+				norm_rid = kv.second.gi_normal_texture->get_rid();
+				break;
+			}
+		}
+	}
+	if (!gi_rid.is_valid() || !alb_rid.is_valid() || !norm_rid.is_valid()) return;
+
+	RasterizerStorageGLES3::Texture *godot_gi_tex = rs->texture_owner.getornull(gi_rid);
+	RasterizerStorageGLES3::Texture *godot_alb_tex = rs->texture_owner.getornull(alb_rid);
+	RasterizerStorageGLES3::Texture *godot_norm_tex = rs->texture_owner.getornull(norm_rid);
+	if (!godot_gi_tex || godot_gi_tex->tex_id == 0 ||
+			!godot_alb_tex || godot_alb_tex->tex_id == 0 ||
+			!godot_norm_tex || godot_norm_tex->tex_id == 0) {
+		return;
+	}
+
+	glUseProgram(composite_program);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, godot_gi_tex->tex_id);
+	glUniform1i(glGetUniformLocation(composite_program, "uGITex"), 0);
+
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, godot_alb_tex->tex_id);
+	glUniform1i(glGetUniformLocation(composite_program, "uAlbedoTex"), 1);
+
+	glActiveTexture(GL_TEXTURE2);
+	glBindTexture(GL_TEXTURE_2D, godot_norm_tex->tex_id);
+	glUniform1i(glGetUniformLocation(composite_program, "uFullNormalTex"), 2);
+
+	glActiveTexture(GL_TEXTURE3);
+	glBindTexture(GL_TEXTURE_2D, p_ctx.depth_tex_id);
+	glUniform1i(glGetUniformLocation(composite_program, "uDepthTex"), 3);
+
+	glUniform1f(glGetUniformLocation(composite_program, "uIntensity"), gi_intensity);
+	glUniform1i(glGetUniformLocation(composite_program, "uBilateralUpsample"), (bilateral_upsample && resolution_scale < 0.99f) ? 1 : 0);
+	glUniform1i(glGetUniformLocation(composite_program, "uDebugMode"), (int)debug_mode);
+	glUniformMatrix4fv(glGetUniformLocation(composite_program, "uInvProj"), 1, GL_FALSE, p_ctx.inv_proj_mat);
+
+	if (debug_mode != DEBUG_NONE) {
+		glDisable(GL_BLEND);
+	} else {
+		glEnable(GL_BLEND);
+		glBlendEquation(GL_FUNC_ADD);
+		glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+	}
+
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glDisable(GL_BLEND);
+}
+
 void RTGI::_on_frame_pre_draw() {
-	if (!vs_resources_created || !is_inside_tree()) return;
+	if (!hook_registered || !is_inside_tree()) return;
 
 	bool in_editor = Engine::get_singleton()->is_editor_hint();
 	if (!enabled || (in_editor && !editor_preview) || !get_viewport()) {

@@ -1571,207 +1571,136 @@ void main() {
 }
 )GLSL";
 
-static const char *COMPOSITE_CANVAS_SHADER = R"SHADER(
-shader_type canvas_item;
-render_mode unshaded, blend_mix;
+static const char *COMPOSITE_FRAG_GLSL = R"GLSL(
+#version 430 core
+in vec2 vUv;
+layout (location = 0) out vec4 outColor;
 
-uniform sampler2D u_gi_tex;
-uniform sampler2D u_albedo_tex;
-uniform sampler2D u_full_normal_tex;
-uniform float u_intensity = 1.0;
-uniform float u_bilateral_upsample = 1.0;
-uniform float u_keep_3d_linear = 0.0;
-uniform float u_vflip = 0.0;
-uniform int u_tonemap_mode = 0;
-uniform float u_tonemap_exposure = 1.0;
-uniform float u_tonemap_white = 1.0;
-uniform int u_hdr = 1;
-uniform int u_debug_mode = 0;
+uniform sampler2D uGITex;
+uniform sampler2D uAlbedoTex;
+uniform sampler2D uFullNormalTex;
+uniform sampler2D uDepthTex;
+uniform float uIntensity;
+uniform int uBilateralUpsample;
+uniform int uDebugMode;
+uniform mat4 uInvProj;
 
-uniform vec4 u_inv_proj_0 = vec4(1.0, 0.0, 0.0, 0.0);
-uniform vec4 u_inv_proj_1 = vec4(0.0, 1.0, 0.0, 0.0);
-uniform vec4 u_inv_proj_2 = vec4(0.0, 0.0, 1.0, 0.0);
-uniform vec4 u_inv_proj_3 = vec4(0.0, 0.0, 0.0, 1.0);
-
-float linearize_dist(float raw_d, vec2 uv) {
-	mat4 inv_proj = mat4(u_inv_proj_0, u_inv_proj_1, u_inv_proj_2, u_inv_proj_3);
-	vec4 vp = inv_proj * vec4(uv * 2.0 - 1.0, min(raw_d, 0.99999) * 2.0 - 1.0, 1.0);
+float linearizeDist(float rawD, vec2 uv) {
+	vec4 vp = uInvProj * vec4(uv * 2.0 - 1.0, min(rawD, 0.99999) * 2.0 - 1.0, 1.0);
 	return length(vp.xyz / vp.w);
 }
 
-vec3 srgb_to_linear(vec3 c) {
-	c = max(c, vec3(0.0));
-	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
-}
-
-vec3 linear_to_srgb(vec3 c) {
-	c = max(c, vec3(0.0));
-	return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
-}
-
-vec3 tonemap_filmic(vec3 x) {
-	const float A = 0.15;
-	const float B = 0.50;
-	const float C = 0.10;
-	const float D = 0.20;
-	const float E = 0.02;
-	const float F = 0.30;
-	return ((x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F)) - E / F;
-}
-
-vec3 tonemap_aces(vec3 color) {
-	const float A = 2.51;
-	const float B = 0.03;
-	const float C = 2.43;
-	const float D = 0.59;
-	const float E = 0.14;
-	return clamp((color * (A * color + B)) / (color * (C * color + D) + E), vec3(0.0), vec3(1.0));
-}
-
-vec3 apply_tonemap(vec3 c) {
-	c = max(c, vec3(0.0)) * u_tonemap_exposure;
-	if (u_hdr == 0) {
-		return clamp(c, vec3(0.0), vec3(1.0));
-	}
-	if (u_tonemap_mode == 1) {
-		float w2 = max(u_tonemap_white * u_tonemap_white, 0.001);
-		return clamp((c * (1.0 + c / w2)) / (1.0 + c), vec3(0.0), vec3(1.0));
-	} else if (u_tonemap_mode == 2) {
-		vec3 num = tonemap_filmic(c);
-		vec3 den = max(tonemap_filmic(vec3(u_tonemap_white)), vec3(0.001));
-		return clamp(num / den, vec3(0.0), vec3(1.0));
-	} else if (u_tonemap_mode == 3) {
-		return tonemap_aces(c);
-	}
-	return c;
-}
-
-void fragment() {
-	vec4 scene = textureLod(SCREEN_TEXTURE, SCREEN_UV, 0.0);
-	float full_d = textureLod(DEPTH_TEXTURE, SCREEN_UV, 0.0).r;
+void main() {
+	float fullD = textureLod(uDepthTex, vUv, 0.0).r;
 
 	vec3 irrad = vec3(0.0);
-	vec3 recv_albedo = vec3(0.0);
+	vec3 recvAlbedo = vec3(0.0);
 	bool valid = false;
 
-	if (full_d < 0.99999) {
-		vec2 m_uv = (u_vflip > 0.5) ? vec2(SCREEN_UV.x, 1.0 - SCREEN_UV.y) : SCREEN_UV;
-		ivec2 full_sz = textureSize(u_albedo_tex, 0);
-		ivec2 full_px = clamp(ivec2(m_uv * vec2(full_sz)), ivec2(0), full_sz - 1);
-		vec4 full_alb = texelFetch(u_albedo_tex, full_px, 0);
-		vec4 full_nm = texelFetch(u_full_normal_tex, full_px, 0);
+	if (fullD < 0.99999) {
+		ivec2 fullSz = textureSize(uAlbedoTex, 0);
+		ivec2 fullPx = clamp(ivec2(vUv * vec2(fullSz)), ivec2(0), fullSz - 1);
+		vec4 fullAlb = texelFetch(uAlbedoTex, fullPx, 0);
+		vec4 fullNm = texelFetch(uFullNormalTex, fullPx, 0);
 
-		if (full_alb.a > 0.5 && dot(full_nm.xyz, full_nm.xyz) > 0.01) {
-			recv_albedo = full_alb.rgb;
-			vec3 full_N = normalize(full_nm.xyz);
+		if (fullAlb.a > 0.5 && dot(fullNm.xyz, fullNm.xyz) > 0.01) {
+			recvAlbedo = fullAlb.rgb;
+			vec3 fullN = normalize(fullNm.xyz);
 
-			if (u_bilateral_upsample > 0.5) {
-				float full_dist = linearize_dist(full_d, m_uv);
-				ivec2 low_sz = textureSize(u_gi_tex, 0);
-				vec2 f_coord = ((vec2(full_px) + 0.5) / vec2(full_sz)) * vec2(low_sz) - 0.5;
-				ivec2 base = ivec2(floor(f_coord));
-				vec2 f = clamp(f_coord - vec2(base), vec2(0.0), vec2(1.0));
-				ivec2 max_idx = low_sz - 1;
+			if (uBilateralUpsample != 0) {
+				float fullDist = linearizeDist(fullD, vUv);
+				ivec2 lowSz = textureSize(uGITex, 0);
+				vec2 fCoord = ((vec2(fullPx) + 0.5) / vec2(fullSz)) * vec2(lowSz) - 0.5;
+				ivec2 base = ivec2(floor(fCoord));
+				vec2 f = clamp(fCoord - vec2(base), vec2(0.0), vec2(1.0));
+				ivec2 maxIdx = lowSz - 1;
 
-				float inv_d = 1.0 / max(full_dist, 0.25);
-				vec3 irrad_sum = vec3(0.0);
-				float w_sum = 0.0;
-				vec3 best_irrad = vec3(0.0);
-				float best_score = -1.0;
+				float invD = 1.0 / max(fullDist, 0.25);
+				vec3 irradSum = vec3(0.0);
+				float wSum = 0.0;
+				vec3 bestIrrad = vec3(0.0);
+				float bestScore = -1.0;
 
 				for (int dy = 0; dy <= 1; dy++) {
 					float wy = (dy == 0) ? (1.0 - f.y) : f.y;
 					for (int dx = 0; dx <= 1; dx++) {
 						float wx = (dx == 0) ? (1.0 - f.x) : f.x;
-						ivec2 c = clamp(base + ivec2(dx, dy), ivec2(0), max_idx);
-						vec4 s = texelFetch(u_gi_tex, c, 0);
+						ivec2 c = clamp(base + ivec2(dx, dy), ivec2(0), maxIdx);
+						vec4 s = texelFetch(uGITex, c, 0);
 						if (s.a < 0.0) continue;
 
-						ivec2 src_px = clamp(ivec2((vec2(c) + 0.5) * vec2(full_sz) / vec2(low_sz)), ivec2(0), full_sz - 1);
-						vec4 lnm = texelFetch(u_full_normal_tex, src_px, 0);
+						ivec2 srcPx = clamp(ivec2((vec2(c) + 0.5) * vec2(fullSz) / vec2(lowSz)), ivec2(0), fullSz - 1);
+						vec4 lnm = texelFetch(uFullNormalTex, srcPx, 0);
 						if (lnm.w < 0.5 || dot(lnm.xyz, lnm.xyz) < 0.01) continue;
 
-						float rd = abs(full_dist - s.a) * inv_d;
+						float rd = abs(fullDist - s.a) * invD;
 						float dw = exp(-rd * rd * 180.0);
-						float nd = max(0.0, dot(full_N, normalize(lnm.xyz)));
+						float nd = max(0.0, dot(fullN, normalize(lnm.xyz)));
 						float nw = pow(nd, 8.0);
 						float w = wx * wy * dw * nw;
 
-						irrad_sum += s.rgb * w;
-						w_sum += w;
+						irradSum += s.rgb * w;
+						wSum += w;
 
 						float score = (0.05 + nw) / (0.01 + rd);
-						if (score > best_score) {
-							best_score = score;
-							best_irrad = s.rgb;
+						if (score > bestScore) {
+							bestScore = score;
+							bestIrrad = s.rgb;
 						}
 					}
 				}
 
-				if (w_sum > 1e-4) {
-					irrad = irrad_sum / w_sum;
+				if (wSum > 1e-4) {
+					irrad = irradSum / wSum;
 					valid = true;
-				} else if (best_score > 0.0) {
-					irrad = best_irrad;
+				} else if (bestScore > 0.0) {
+					irrad = bestIrrad;
 					valid = true;
 				} else {
 					for (int oy = -1; oy <= 1; oy++) {
 						for (int ox = -1; ox <= 1; ox++) {
-							ivec2 c = clamp(base + ivec2(ox, oy), ivec2(0), max_idx);
-							vec4 s = texelFetch(u_gi_tex, c, 0);
+							ivec2 c = clamp(base + ivec2(ox, oy), ivec2(0), maxIdx);
+							vec4 s = texelFetch(uGITex, c, 0);
 							if (s.a < 0.0) continue;
-							ivec2 src_px = clamp(ivec2((vec2(c) + 0.5) * vec2(full_sz) / vec2(low_sz)), ivec2(0), full_sz - 1);
-							vec4 lnm = texelFetch(u_full_normal_tex, src_px, 0);
+							ivec2 srcPx = clamp(ivec2((vec2(c) + 0.5) * vec2(fullSz) / vec2(lowSz)), ivec2(0), fullSz - 1);
+							vec4 lnm = texelFetch(uFullNormalTex, srcPx, 0);
 							if (lnm.w < 0.5 || dot(lnm.xyz, lnm.xyz) < 0.01) continue;
-							float rd = abs(full_dist - s.a) * inv_d;
-							float nd = max(0.0, dot(full_N, normalize(lnm.xyz)));
+							float rd = abs(fullDist - s.a) * invD;
+							float nd = max(0.0, dot(fullN, normalize(lnm.xyz)));
 							float score = (0.05 + pow(nd, 8.0)) / (0.01 + rd);
-							if (score > best_score) {
-								best_score = score;
-								best_irrad = s.rgb;
+							if (score > bestScore) {
+								bestScore = score;
+								bestIrrad = s.rgb;
 							}
 						}
 					}
-					if (best_score > 0.0) {
-						irrad = best_irrad;
+					if (bestScore > 0.0) {
+						irrad = bestIrrad;
 						valid = true;
 					}
 				}
 			} else {
-				vec4 s_fast = textureLod(u_gi_tex, m_uv, 0.0);
-				if (s_fast.a >= 0.0) {
-					irrad = s_fast.rgb;
+				vec4 sFast = textureLod(uGITex, vUv, 0.0);
+				if (sFast.a >= 0.0) {
+					irrad = sFast.rgb;
 					valid = true;
 				}
 			}
 		}
 	}
 
-	if (u_debug_mode == 1 || u_debug_mode == 4) {
-		vec3 dbg_lin = valid ? apply_tonemap(irrad * u_intensity) : vec3(0.0);
-		vec3 dbg_rgb = (u_keep_3d_linear > 0.5) ? dbg_lin : linear_to_srgb(dbg_lin);
-		COLOR = vec4(dbg_rgb, 1.0);
-	} else if (u_debug_mode == 2) {
-		vec3 dbg_lin = valid ? apply_tonemap(irrad * recv_albedo * u_intensity) : vec3(0.0);
-		vec3 dbg_rgb = (u_keep_3d_linear > 0.5) ? dbg_lin : linear_to_srgb(dbg_lin);
-		COLOR = vec4(dbg_rgb, 1.0);
-	} else if (u_debug_mode == 3) {
-		vec3 dbg_rgb = valid ? ((u_keep_3d_linear > 0.5) ? recv_albedo : linear_to_srgb(recv_albedo)) : vec3(0.0);
-		COLOR = vec4(dbg_rgb, 1.0);
-	} else if (!valid) {
-		COLOR = scene;
+	if (uDebugMode == 1 || uDebugMode == 4) {
+		outColor = vec4(valid ? max(irrad, vec3(0.0)) * uIntensity : vec3(0.0), 1.0);
+	} else if (uDebugMode == 2) {
+		outColor = vec4(valid ? max(irrad, vec3(0.0)) * recvAlbedo * uIntensity : vec3(0.0), 1.0);
+	} else if (uDebugMode == 3) {
+		outColor = vec4(valid ? recvAlbedo : vec3(0.0), 1.0);
 	} else {
-		vec3 scene_lin = (u_keep_3d_linear > 0.5) ? max(scene.rgb, vec3(0.0)) : srgb_to_linear(scene.rgb);
-		vec3 gi_lin = apply_tonemap(max(irrad, vec3(0.0)) * recv_albedo * u_intensity);
-		vec3 out_lin = scene_lin + gi_lin;
-		if (u_hdr == 0) {
-			out_lin = clamp(out_lin, vec3(0.0), vec3(1.0));
-		}
-		vec3 out_rgb = (u_keep_3d_linear > 0.5) ? out_lin : linear_to_srgb(out_lin);
-		COLOR = vec4(out_rgb, 1.0);
+		if (!valid) discard;
+		outColor = vec4(max(irrad, vec3(0.0)) * recvAlbedo * uIntensity, 0.0);
 	}
 }
-)SHADER";
+)GLSL";
 
 } // namespace RTGIShaders
 
