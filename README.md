@@ -67,8 +67,8 @@ I probably missed some but still.
 
 Prebuilts are Mono.
 
-The main point of this fork is that it's, well, Godot 3 and not Godot 4. 
-People sticking to Godot 3 may have a lot of reasons for it, but for me personally, it's: 
+The main point of this fork is that it's, well, Godot 3 and not Godot 4.
+People sticking to Godot 3 may have a lot of reasons for it, but for me personally, it's:
 - The switch to Vulkan.
 - The direction of where Godot is headed.
 - The sheer ignorance of Godot Foundation.
@@ -136,7 +136,7 @@ For Windows:
 - After exporting, copy `mono-2.0-sgen.dll` from a runtime on the previous link or one that's already in your templates folder into your game export.
 
 Please make sure your export templates are the same version as your editor.
- 
+
 ---
 To decode the normals in `SLN_TEXTURE.b`, you can use these helpers:
 ```glsl
@@ -187,7 +187,7 @@ void fragment() {
 - Because of the previous point, a lot of my additions are AI generated. It is relatively stable, however. The reason I use AI is because I don't code in C++, nor am I basically a mathmetician suited to understand this stuff. I'm mostly a designer, not a low-level programmer.
 - Grabbing the depth, screen or new buffer textures would put your material on the alpha pipeline. This is a vanilla Godot 3 issue.
 
-Unless you're targeting _really_ old hardware that does not support GL3.3 or GL4.x (which is like... GPUs older than 2009), these aren't exactly major issues. 
+Unless you're targeting _really_ old hardware that does not support GL3.3 or GL4.x (which is like... GPUs older than 2009), these aren't exactly major issues.
 Even Ivy Bridge supports GL4.2 (with 4.6 extensions) on Linux (4.0 on Windows).
 
 And as for mobile, well, it compiles, but it wouldn't _compile shaders_ due to MRTs. Mobile also isn't the scope of this engine.
