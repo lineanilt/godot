@@ -4,7 +4,7 @@
   </a>
 </p>
 
-This is a **fork of Godot 3.x** that adds a bunch of new features and merges some PRs. <p title="This fork is mostly just graphical upgrades, so it won't write data to your project vanilla Godot doesn't know. Also, please read Flaws.">It can be a drop-in replacement for vanilla 3.x. Hover over this line for details.</p>
+This is a **fork of Godot 3.x** that adds a bunch of new features and merges some PRs. It can be a (one-way) drop-in replacement for vanilla 3.x.
 - Export tooltips. `## Like this.` (35716)
 - NodePath export hints. (39155 - the bastards closed the PR.)
 - Shadow dither. (53967 - I added onto this with some other stuff.)
@@ -51,17 +51,23 @@ This is a **fork of Godot 3.x** that adds a bunch of new features and merges som
 		- This unfortunately doesn't work well with custom shaders.
 	- RTGI.
 		- This is a bit noisy and jittery on low settings.
+	- RT shadows.
+		- Might not work well with vertex shaders or tessellation.
+		- Supports soft-shadows.
 - TAA, uses OpenGL 4.3. (self)
+	- Might not work well with vertex shaders or tessellation.
 - MotionBlur, also uses OpenGL 4.3. (self)
 	- This runs per-object!
+	- Might not work well with vertex shaders or tessellation.
 - Volumetrics, once again uses OpenGL 4.3. (self)
 	- BakedFogVolume - bakes to a 3D texture.
 	- LocalFogVolume.
 - GLSLShader. (self)
 	- Essentially raw GLSL as a shader.
+	- Read its doc for more details.
 - GL43Server. (self)
 	- User-side server for OpenGL 4.3 functions for things like compute shaders and image2D.
-
+- Tessellation. OpenGL 4.3. Again. (self)
 
 I probably missed some but still.
 
@@ -198,6 +204,10 @@ And as for mobile, well, it compiles, but it wouldn't _compile shaders_ due to M
 **RAM:** 6GB system RAM, 2GB VRAM.
 
 **GPU:** Intel HD Graphics 2500 (Mesa) or any GPU with GL4.3 support.
+
+**RAM:** 4GB system RAM, 2GB VRAM.
+
+**GPU:** Intel HD Graphics 4000 (Mesa) or any GPU with GL3.3/GL4.3 support.
 
 **glibc:** 2.35 (Linux)
 
