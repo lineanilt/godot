@@ -96,16 +96,54 @@ private:
         uint64_t last_seen = 0;
     };
 
-    struct SceneSnapshot {
-        bool valid = false;
-        RID color_tex_rid;
-        int viewport_w = 0;
-        int viewport_h = 0;
+    struct ViewportSnapshot {
+        uint32_t vp_id = 0;
+        RID vp_rid;
+        int refl_w = 0;
+        int refl_h = 0;
+        uint32_t cam_cull_mask = 0xFFFFFFFF;
         float cam_pos[3] = { 0, 0, 0 };
         float view_mat[16] = {};
         float proj_mat[16] = {};
         float view_proj_mat[16] = {};
         float inv_view_proj[16] = {};
+        float cam_frustum_planes[6][4] = {};
+    };
+
+    struct ViewportRenderState {
+        RID color_tex_rid;
+        bool active_composite = false;
+        Ref<ImageTexture> refl_texture;
+        Ref<ImageTexture> composite_meta_texture;
+        int tex_w = 0;
+        int tex_h = 0;
+        float view_mat[16] = {};
+
+        uint32_t gbuf_fbo = 0;
+        uint32_t gbuf_normal_rough = 0;
+        uint32_t gbuf_albedo_metal = 0;
+        uint32_t gbuf_extra = 0;
+        uint32_t gbuf_depth = 0;
+        int gbuf_w = 0;
+        int gbuf_h = 0;
+
+        uint32_t rt_work_a = 0;
+        uint32_t rt_work_b = 0;
+        uint32_t rt_history_tex[2] = { 0, 0 };
+        int work_w = 0;
+        int work_h = 0;
+
+        bool has_rendered = false;
+        bool history_valid = false;
+        int history_idx = 0;
+        float prev_view_proj[16] = {};
+        float prev_cam_pos[3] = { 0.0f, 0.0f, 0.0f };
+        uint64_t last_seen = 0;
+    };
+
+    struct SceneSnapshot {
+        bool valid = false;
+        std::vector<ViewportSnapshot> viewports;
         float sky_top[3] = { 0.376f, 0.672f, 0.880f };
         float sky_horizon[3] = { 0.672f, 0.823f, 0.956f };
         float sky_ground_horizon[3] = { 0.153f, 0.127f, 0.105f };
@@ -217,7 +255,7 @@ private:
 
     // Scalability & Texture Pool
     int update_interval = 1;
-    int blas_builds_per_frame = 0;
+    int blas_builds_per_frame = 4;
     int max_tlas_instances = 0;
     bool frustum_cull_gbuffer = true;
     TextureResolution texture_array_resolution = TEX_RES_512;
@@ -233,26 +271,19 @@ private:
     // Runtime state
     Ref<ImageTexture> refl_texture;
     Ref<ImageTexture> composite_meta_texture;
+    std::unordered_map<uint32_t, ViewportRenderState> viewport_states;
+    uint64_t vp_collect_counter = 0;
     bool hook_registered = false;
-    int tex_w = 0;
-    int tex_h = 0;
-    int gbuf_w = 0;
-    int gbuf_h = 0;
-    int work_w = 0;
-    int work_h = 0;
 
     Mutex scene_mutex;
     GL43Raytracer raytracer;
     uint64_t frame_counter = 0;
     uint64_t snapshot_counter = 0;
     uint64_t process_frame_counter = 0;
+    uint64_t vp_rr_index = 0;
+    void *frame_fence = nullptr;
     uint64_t last_sky_sh_hash = 0;
     bool sky_sh_dirty = true;
-
-    bool history_valid = false;
-    int history_idx = 0;
-    float prev_view_proj[16] = {};
-    float prev_cam_pos[3] = { 0.0f, 0.0f, 0.0f };
 
     std::unordered_map<uint32_t, AttachedPass> attached_passes;
     GL43TextureArrayPool tex_pool;
@@ -261,27 +292,18 @@ private:
     SceneSnapshot snapshot;
     bool bvh_dirty = true;
 
-    bool gl_attempted = false;
+    bool gl_failed = false;
     bool gl_ready = false;
+    int gl_init_step = 0;
     Thread::ID gl_thread_id = 0;
 
-    uint32_t gbuf_fbo = 0;
-    uint32_t gbuf_normal_rough = 0;
-    uint32_t gbuf_albedo_metal = 0;
-    uint32_t gbuf_extra = 0;
-    uint32_t gbuf_depth = 0;
     uint32_t gbuf_program = 0;
-
     uint32_t rt_program = 0;
     uint32_t sh_program = 0;
     uint32_t reconstruct_program = 0;
     uint32_t denoise_program = 0;
     uint32_t mipmap_program = 0;
     uint32_t composite_program = 0;
-
-    uint32_t rt_work_a = 0;
-    uint32_t rt_work_b = 0;
-    uint32_t rt_history_tex[2] = { 0, 0 };
 
     uint32_t dummy_white_tex = 0;
     uint32_t pano_sampler_mip = 0;
@@ -295,11 +317,15 @@ private:
     void invalidate_blas_cache();
     bool init_gl_extensions_and_shaders();
     void cleanup_gl_resources();
-    void ensure_gbuffer_size(int w, int h);
-    void ensure_work_textures(int w, int h, bool need_history);
+    void ensure_gbuffer_size(ViewportRenderState &r_state, int w, int h);
+    void ensure_work_textures(ViewportRenderState &r_state, int w, int h, bool need_history);
     void collect_scene_snapshot();
     void _register_scene_hook();
     void _unregister_scene_hook();
+    void _detach_all_viewports();
+    void _reset_history();
+    ViewportRenderState &_get_or_create_vp_state(Viewport *p_vp);
+    void _prune_stale_viewports();
     void attach_next_pass(Ref<SpatialMaterial> smat);
     void detach_next_pass(uint32_t mat_id);
     void clear_attached_passes();

@@ -161,6 +161,7 @@ public:
 	bool is_available() const;
 	String get_last_error() const;
 	Dictionary get_limits() const;
+	void clear_shader_cache();
 	bool begin();
 	void end();
 	void flush();

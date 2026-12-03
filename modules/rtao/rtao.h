@@ -125,6 +125,7 @@ private:
 		int work_w = 0;
 		int work_h = 0;
 
+		bool has_rendered = false;
 		bool history_valid = false;
 		int history_idx = 0;
 		float prev_view_proj[16] = {};
@@ -160,7 +161,7 @@ private:
 	float direct_light_preservation = 0.5f;
 
 	// Ray Tracing
-	int samples_per_pixel = 2;
+	int samples_per_pixel = 1;
 	float ray_radius = 2.5f;
 	float falloff_power = 1.0f;
 	float ray_origin_bias = 0.004f;
@@ -173,27 +174,27 @@ private:
 	Vector3 volume_extents = Vector3(24.0f, 12.0f, 24.0f);
 	Vector3 volume_resolution = Vector3(32, 16, 32);
 	float volume_radius = 4.0f;
-	int volume_samples = 4;
-	float volume_blend = 0.35f;
-	int volume_update_interval = 2;
+	int volume_samples = 3;
+	float volume_blend = 0.30f;
+	int volume_update_interval = 1;
 
 	// Resolution & Denoising
 	float resolution_scale = 0.5f;
 	bool checkerboard_tracing = false;
 	bool temporal_accumulation = true;
-	float temporal_blend = 0.2f;
-	int spatial_denoise_passes = 1;
+	float temporal_blend = 0.12f;
+	int spatial_denoise_passes = 2;
 	bool bilateral_upsample = true;
 
 	// Scalability & Culling
 	int update_interval = 1;
-	int blas_builds_per_frame = 0;
+	int blas_builds_per_frame = 4;
 	int max_tlas_instances = 0;
 	bool frustum_cull_gbuffer = true;
 	TextureResolution texture_array_resolution = TEX_RES_256;
 	int max_texture_layers = 64;
-	float mesh_cull_distance = 45.0f;
-	float mesh_cull_min_angle = 0.012f;
+	float mesh_cull_distance = 35.0f;
+	float mesh_cull_min_angle = 0.015f;
 	uint32_t ao_cull_mask = 0xFFFFFFFF;
 	uint32_t receiver_cull_mask = 0xFFFFFFFF;
 
@@ -217,6 +218,9 @@ private:
 	uint64_t frame_counter = 0;
 	uint64_t process_frame_counter = 0;
 	uint64_t volume_frame_counter = 0;
+	uint64_t vp_rr_index = 0;
+	uint32_t vol_slice_offset = 0;
+	void *frame_fence = nullptr;
 	float noise_time = 0.0f;
 	bool bvh_dirty = true;
 
@@ -225,8 +229,9 @@ private:
 	int alloc_vol_z = 0;
 
 	// OpenGL 4.3 Resources
-	bool gl_attempted = false;
+	bool gl_failed = false;
 	bool gl_ready = false;
+	int gl_init_step = 0;
 	Thread::ID gl_thread_id = 0;
 
 	uint32_t gbuf_program = 0;

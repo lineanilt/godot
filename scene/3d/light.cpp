@@ -427,7 +427,7 @@ void Light::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shadow_cull_mask", PROPERTY_HINT_LAYERS_3D_RENDER), "set_shadow_cull_mask", "get_shadow_cull_mask");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "shadow_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_shadow_color", "get_shadow_color");
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "shadow_bias", PROPERTY_HINT_RANGE, "-10,10,0.001"), "set_param", "get_param", PARAM_SHADOW_BIAS);
-	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "shadow_blur", PROPERTY_HINT_RANGE, "0,50,0.01"), "set_param", "get_param", PARAM_SHADOW_BLUR);
+	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "shadow_blur", PROPERTY_HINT_RANGE, "0,50,0.01,or_greater"), "set_param", "get_param", PARAM_SHADOW_BLUR);
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "shadow_contact", PROPERTY_HINT_RANGE, "0,10,0.001"), "set_param", "get_param", PARAM_CONTACT_SHADOW_SIZE);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_reverse_cull_face"), "set_shadow_reverse_cull_face", "get_shadow_reverse_cull_face");
 	ADD_GROUP("Projector", "projector_");
@@ -485,10 +485,16 @@ void Light::_bind_methods() {
 }
 
 void Light::set_square_shape(bool p_enable) {
-	set_param(PARAM_SQUARE_SHAPE, p_enable ? 1.0 : 0.0);
+	int flags = int(Math::round(get_param(PARAM_SQUARE_SHAPE)));
+	if (p_enable) {
+		flags |= 1;
+	} else {
+		flags &= ~1;
+	}
+	set_param(PARAM_SQUARE_SHAPE, float(flags));
 }
 bool Light::is_square_shape() const {
-	return get_param(PARAM_SQUARE_SHAPE) > 0.5;
+	return (int(Math::round(get_param(PARAM_SQUARE_SHAPE))) & 1) != 0;
 }
 
 void Light::set_projector_color_2(const Color &p_color) {
@@ -742,7 +748,7 @@ void DirectionalLight::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "directional_shadow_split_2", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_param", "get_param", PARAM_SHADOW_SPLIT_2_OFFSET);
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "directional_shadow_split_3", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_param", "get_param", PARAM_SHADOW_SPLIT_3_OFFSET);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "directional_shadow_blend_splits"), "set_blend_splits", "is_blend_splits_enabled");
-	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "directional_shadow_fade_start", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_param", "get_param", PARAM_SHADOW_FADE_START);
+	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "directional_shadow_fade_start", PROPERTY_HINT_RANGE, "0,1.5,0.01"), "set_param", "get_param", PARAM_SHADOW_FADE_START);
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "directional_shadow_normal_bias", PROPERTY_HINT_RANGE, "-10,10,0.001"), "set_param", "get_param", PARAM_SHADOW_NORMAL_BIAS);
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "directional_shadow_bias_split_scale", PROPERTY_HINT_RANGE, "0,2,0.001"), "set_param", "get_param", PARAM_SHADOW_BIAS_SPLIT_SCALE);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "directional_shadow_depth_range", PROPERTY_HINT_ENUM, "Stable,Optimized"), "set_shadow_depth_range", "get_shadow_depth_range");
@@ -827,10 +833,29 @@ String SpotLight::get_configuration_warning() const {
 	return warning;
 }
 
+void SpotLight::set_tube_mode(bool p_enable) {
+	int flags = int(Math::round(get_param(PARAM_SQUARE_SHAPE)));
+	if (p_enable) {
+		flags |= 2;
+	} else {
+		flags &= ~2;
+	}
+	set_param(PARAM_SQUARE_SHAPE, float(flags));
+	update_gizmo();
+}
+
+bool SpotLight::is_tube_mode() const {
+	return (int(Math::round(get_param(PARAM_SQUARE_SHAPE))) & 2) != 0;
+}
+
 void SpotLight::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_tube_mode", "enable"), &SpotLight::set_tube_mode);
+	ClassDB::bind_method(D_METHOD("is_tube_mode"), &SpotLight::is_tube_mode);
+
 	ADD_GROUP("Spot", "spot_");
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "spot_range", PROPERTY_HINT_EXP_RANGE, "0,4096,0.001,or_greater"), "set_param", "get_param", PARAM_RANGE);
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "spot_attenuation", PROPERTY_HINT_EXP_EASING, "attenuation"), "set_param", "get_param", PARAM_ATTENUATION);
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "spot_angle", PROPERTY_HINT_RANGE, "0,180,0.01"), "set_param", "get_param", PARAM_SPOT_ANGLE);
 	ADD_PROPERTYI(PropertyInfo(Variant::REAL, "spot_angle_attenuation", PROPERTY_HINT_EXP_EASING, "attenuation"), "set_param", "get_param", PARAM_SPOT_ATTENUATION);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "spot_tube_mode"), "set_tube_mode", "is_tube_mode");
 }

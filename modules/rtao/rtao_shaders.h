@@ -119,6 +119,11 @@ layout (std430, binding = 5) readonly buffer MaterialBuf { RTAOMaterial material
 layout (std430, binding = 6) readonly buffer LocalVolBuf { LocalVolume localVols[]; };
 layout (std430, binding = 7) readonly buffer BakedVolBuf { BakedVolume bakedVols[]; };
 
+shared int s_tlasStackId[20][64];
+shared float s_tlasStackT[20][64];
+shared int s_blasStackId[20][64];
+shared float s_blasStackT[20][64];
+
 float ignNoise(vec2 p) {
 	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
@@ -195,19 +200,12 @@ void traverseBLASClosest(int rootNode, int matOffset, bool applyCull, bool alpha
 	if (intersectAABB(blasNodes[rootNode].aabbMin.xyz, blasNodes[rootNode].aabbMax.xyz, ro, invRd, bestT) >= bestT)
 		return;
 
-	int stackId[20];
-	float stackT[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
-	stackId[sp] = rootNode;
-	stackT[sp] = 0.0;
-	sp++;
+	int nodeIdx = rootNode;
 	int cullMode = applyCull ? 1 : 0;
 
-	while (sp > 0) {
-		sp--;
-		int nodeIdx = stackId[sp];
-		if (stackT[sp] >= bestT) continue;
-
+	while (true) {
 		BVHNode node = blasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
 		int count = floatBitsToInt(node.aabbMax.w);
@@ -226,16 +224,33 @@ void traverseBLASClosest(int rootNode, int matOffset, bool applyCull, bool alpha
 			float tR = intersectAABB(blasNodes[right].aabbMin.xyz, blasNodes[right].aabbMax.xyz, ro, invRd, bestT);
 			if (tL < bestT && tR < bestT) {
 				if (tL < tR) {
-					if (sp < 19) { stackId[sp] = right; stackT[sp] = tR; sp++; stackId[sp] = left; stackT[sp] = tL; sp++; }
+					if (sp < 20) { s_blasStackId[sp][lid] = right; s_blasStackT[sp][lid] = tR; sp++; }
+					nodeIdx = left;
+					continue;
 				} else {
-					if (sp < 19) { stackId[sp] = left; stackT[sp] = tL; sp++; stackId[sp] = right; stackT[sp] = tR; sp++; }
+					if (sp < 20) { s_blasStackId[sp][lid] = left; s_blasStackT[sp][lid] = tL; sp++; }
+					nodeIdx = right;
+					continue;
 				}
 			} else if (tL < bestT) {
-				if (sp < 20) { stackId[sp] = left; stackT[sp] = tL; sp++; }
+				nodeIdx = left;
+				continue;
 			} else if (tR < bestT) {
-				if (sp < 20) { stackId[sp] = right; stackT[sp] = tR; sp++; }
+				nodeIdx = right;
+				continue;
 			}
 		}
+
+		bool popped = false;
+		while (sp > 0) {
+			sp--;
+			if (s_blasStackT[sp][lid] < bestT) {
+				nodeIdx = s_blasStackId[sp][lid];
+				popped = true;
+				break;
+			}
+		}
+		if (!popped) break;
 	}
 }
 
@@ -247,18 +262,11 @@ float traceOcclusionDist(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool applyC
 	float tRoot = intersectAABB(tlasNodes[0].aabbMin.xyz, tlasNodes[0].aabbMax.xyz, ro, invRd, bestT);
 	if (tRoot >= bestT) return maxT;
 
-	int stackId[20];
-	float stackT[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
-	stackId[sp] = 0;
-	stackT[sp] = tRoot;
-	sp++;
+	int nodeIdx = 0;
 
-	while (sp > 0) {
-		sp--;
-		int nodeIdx = stackId[sp];
-		if (stackT[sp] >= bestT) continue;
-
+	while (true) {
 		BVHNode node = tlasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
 		int count = floatBitsToInt(node.aabbMax.w);
@@ -279,16 +287,33 @@ float traceOcclusionDist(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool applyC
 			float tR = intersectAABB(tlasNodes[right].aabbMin.xyz, tlasNodes[right].aabbMax.xyz, ro, invRd, bestT);
 			if (tL < bestT && tR < bestT) {
 				if (tL < tR) {
-					if (sp < 19) { stackId[sp] = right; stackT[sp] = tR; sp++; stackId[sp] = left; stackT[sp] = tL; sp++; }
+					if (sp < 20) { s_tlasStackId[sp][lid] = right; s_tlasStackT[sp][lid] = tR; sp++; }
+					nodeIdx = left;
+					continue;
 				} else {
-					if (sp < 19) { stackId[sp] = left; stackT[sp] = tL; sp++; stackId[sp] = right; stackT[sp] = tR; sp++; }
+					if (sp < 20) { s_tlasStackId[sp][lid] = left; s_tlasStackT[sp][lid] = tL; sp++; }
+					nodeIdx = right;
+					continue;
 				}
 			} else if (tL < bestT) {
-				if (sp < 20) { stackId[sp] = left; stackT[sp] = tL; sp++; }
+				nodeIdx = left;
+				continue;
 			} else if (tR < bestT) {
-				if (sp < 20) { stackId[sp] = right; stackT[sp] = tR; sp++; }
+				nodeIdx = right;
+				continue;
 			}
 		}
+
+		bool popped = false;
+		while (sp > 0) {
+			sp--;
+			if (s_tlasStackT[sp][lid] < bestT) {
+				nodeIdx = s_tlasStackId[sp][lid];
+				popped = true;
+				break;
+			}
+		}
+		if (!popped) break;
 	}
 	return bestT;
 }
@@ -297,13 +322,13 @@ bool traverseBLASShadow(int rootNode, int matOffset, bool applyCull, bool alphaS
 	if (intersectAABB(blasNodes[rootNode].aabbMin.xyz, blasNodes[rootNode].aabbMax.xyz, ro, invRd, maxT) >= maxT)
 		return false;
 
-	int stackId[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
-	stackId[sp++] = rootNode;
+	s_blasStackId[sp++][lid] = rootNode;
 	int cullMode = applyCull ? 2 : 0;
 
 	while (sp > 0) {
-		int nodeIdx = stackId[--sp];
+		int nodeIdx = s_blasStackId[--sp][lid];
 		BVHNode node = blasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
 		int count = floatBitsToInt(node.aabbMax.w);
@@ -319,9 +344,9 @@ bool traverseBLASShadow(int rootNode, int matOffset, bool applyCull, bool alphaS
 			int left = nodeIdx + 1;
 			int right = leftOrFirst;
 			if (intersectAABB(blasNodes[left].aabbMin.xyz, blasNodes[left].aabbMax.xyz, ro, invRd, maxT) < maxT && sp < 20)
-				stackId[sp++] = left;
+				s_blasStackId[sp++][lid] = left;
 			if (intersectAABB(blasNodes[right].aabbMin.xyz, blasNodes[right].aabbMax.xyz, ro, invRd, maxT) < maxT && sp < 20)
-				stackId[sp++] = right;
+				s_blasStackId[sp++][lid] = right;
 		}
 	}
 	return false;
@@ -333,12 +358,12 @@ bool traceOccludedAO(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool applyCull,
 	if (intersectAABB(tlasNodes[0].aabbMin.xyz, tlasNodes[0].aabbMax.xyz, ro, invRd, maxT) >= maxT)
 		return false;
 
-	int stackId[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
-	stackId[sp++] = 0;
+	s_tlasStackId[sp++][lid] = 0;
 
 	while (sp > 0) {
-		int nodeIdx = stackId[--sp];
+		int nodeIdx = s_tlasStackId[--sp][lid];
 		BVHNode node = tlasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
 		int count = floatBitsToInt(node.aabbMax.w);
@@ -358,9 +383,9 @@ bool traceOccludedAO(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool applyCull,
 			int left = nodeIdx + 1;
 			int right = leftOrFirst;
 			if (intersectAABB(tlasNodes[left].aabbMin.xyz, tlasNodes[left].aabbMax.xyz, ro, invRd, maxT) < maxT && sp < 20)
-				stackId[sp++] = left;
+				s_tlasStackId[sp++][lid] = left;
 			if (intersectAABB(tlasNodes[right].aabbMin.xyz, tlasNodes[right].aabbMax.xyz, ro, invRd, maxT) < maxT && sp < 20)
-				stackId[sp++] = right;
+				s_tlasStackId[sp++][lid] = right;
 		}
 	}
 	return false;
@@ -399,17 +424,16 @@ void traverseBLASClosestVol(int rootNode, int matOffset, bool applyCull, bool al
 	if (intersectAABB(blasNodes[rootNode].aabbMin.xyz, blasNodes[rootNode].aabbMax.xyz, ro, invRd, bestFrontT) >= bestFrontT)
 		return;
 
-	int stackId[20];
-	float stackT[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
-	stackId[sp] = rootNode;
-	stackT[sp] = 0.0;
+	s_blasStackId[sp][lid] = rootNode;
+	s_blasStackT[sp][lid] = 0.0;
 	sp++;
 
 	while (sp > 0) {
 		sp--;
-		int nodeIdx = stackId[sp];
-		if (stackT[sp] >= bestFrontT) continue;
+		int nodeIdx = s_blasStackId[sp][lid];
+		if (s_blasStackT[sp][lid] >= bestFrontT) continue;
 
 		BVHNode node = blasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
@@ -434,14 +458,14 @@ void traverseBLASClosestVol(int rootNode, int matOffset, bool applyCull, bool al
 			float tR = intersectAABB(blasNodes[right].aabbMin.xyz, blasNodes[right].aabbMax.xyz, ro, invRd, bestFrontT);
 			if (tL < bestFrontT && tR < bestFrontT) {
 				if (tL < tR) {
-					if (sp < 19) { stackId[sp] = right; stackT[sp] = tR; sp++; stackId[sp] = left; stackT[sp] = tL; sp++; }
+					if (sp < 19) { s_blasStackId[sp][lid] = right; s_blasStackT[sp][lid] = tR; sp++; s_blasStackId[sp][lid] = left; s_blasStackT[sp][lid] = tL; sp++; }
 				} else {
-					if (sp < 19) { stackId[sp] = left; stackT[sp] = tL; sp++; stackId[sp] = right; stackT[sp] = tR; sp++; }
+					if (sp < 19) { s_blasStackId[sp][lid] = left; s_blasStackT[sp][lid] = tL; sp++; s_blasStackId[sp][lid] = right; s_blasStackT[sp][lid] = tR; sp++; }
 				}
 			} else if (tL < bestFrontT) {
-				if (sp < 20) { stackId[sp] = left; stackT[sp] = tL; sp++; }
+				if (sp < 20) { s_blasStackId[sp][lid] = left; s_blasStackT[sp][lid] = tL; sp++; }
 			} else if (tR < bestFrontT) {
-				if (sp < 20) { stackId[sp] = right; stackT[sp] = tR; sp++; }
+				if (sp < 20) { s_blasStackId[sp][lid] = right; s_blasStackT[sp][lid] = tR; sp++; }
 			}
 		}
 	}
@@ -457,17 +481,16 @@ float traceOcclusionDistVol(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool app
 	float tRoot = intersectAABB(tlasNodes[0].aabbMin.xyz, tlasNodes[0].aabbMax.xyz, ro, invRd, bestFrontT);
 	if (tRoot >= bestFrontT) return maxT;
 
-	int stackId[20];
-	float stackT[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
-	stackId[sp] = 0;
-	stackT[sp] = tRoot;
+	s_tlasStackId[sp][lid] = 0;
+	s_tlasStackT[sp][lid] = tRoot;
 	sp++;
 
 	while (sp > 0) {
 		sp--;
-		int nodeIdx = stackId[sp];
-		if (stackT[sp] >= bestFrontT) continue;
+		int nodeIdx = s_tlasStackId[sp][lid];
+		if (s_tlasStackT[sp][lid] >= bestFrontT) continue;
 
 		BVHNode node = tlasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
@@ -489,14 +512,14 @@ float traceOcclusionDistVol(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool app
 			float tR = intersectAABB(tlasNodes[right].aabbMin.xyz, tlasNodes[right].aabbMax.xyz, ro, invRd, bestFrontT);
 			if (tL < bestFrontT && tR < bestFrontT) {
 				if (tL < tR) {
-					if (sp < 19) { stackId[sp] = right; stackT[sp] = tR; sp++; stackId[sp] = left; stackT[sp] = tL; sp++; }
+					if (sp < 19) { s_tlasStackId[sp][lid] = right; s_tlasStackT[sp][lid] = tR; sp++; s_tlasStackId[sp][lid] = left; s_tlasStackT[sp][lid] = tL; sp++; }
 				} else {
-					if (sp < 19) { stackId[sp] = left; stackT[sp] = tL; sp++; stackId[sp] = right; stackT[sp] = tR; sp++; }
+					if (sp < 19) { s_tlasStackId[sp][lid] = left; s_tlasStackT[sp][lid] = tL; sp++; s_tlasStackId[sp][lid] = right; s_tlasStackT[sp][lid] = tR; sp++; }
 				}
 			} else if (tL < bestFrontT) {
-				if (sp < 20) { stackId[sp] = left; stackT[sp] = tL; sp++; }
+				if (sp < 20) { s_tlasStackId[sp][lid] = left; s_tlasStackT[sp][lid] = tL; sp++; }
 			} else if (tR < bestFrontT) {
-				if (sp < 20) { stackId[sp] = right; stackT[sp] = tR; sp++; }
+				if (sp < 20) { s_tlasStackId[sp][lid] = right; s_tlasStackT[sp][lid] = tR; sp++; }
 			}
 		}
 	}
@@ -525,6 +548,8 @@ uniform int uRespectCullMode;
 uniform int uAlphaScissorSupport;
 uniform int uVolHistValid;
 uniform int uVolFrame;
+uniform int uVolSliceOffset;
+uniform int uVolSliceStride;
 
 void main() {
 	ivec3 vox = ivec3(gl_GlobalInvocationID.xyz);
@@ -536,6 +561,24 @@ void main() {
 	vec3 uvw = (vec3(vox) + 0.5) / vec3(sz);
 	vec3 worldPos = uVolMin + uvw * uVolSize;
 	vec3 voxelStep = max(uVolSize / vec3(sz), vec3(0.001));
+
+	bool hasValidPrev = false;
+	vec4 prevVal = vec4(0.0);
+	if (uVolHistValid != 0) {
+		ivec3 prevVox = vox + ivec3(round((uVolMin - uPrevVolMin) / voxelStep));
+		if (all(greaterThanEqual(prevVox, ivec3(0))) && all(lessThan(prevVox, sz))) {
+			prevVal = texelFetch(uPrevHistVolume, prevVox, 0);
+			if (prevVal.a >= 0.0) {
+				hasValidPrev = true;
+			}
+		}
+	}
+
+	if (uVolSliceStride > 1 && ((vox.z % uVolSliceStride) != uVolSliceOffset)) {
+		imageStore(uOutAOVolume, vox, hasValidPrev ? prevVal : vec4(0.0, 0.0, 0.0, 1.0));
+		return;
+	}
+
 	vec3 worldCell = floor(worldPos / voxelStep + 0.5);
 
 	int samples = clamp(uVolSamples, 1, 16);
@@ -583,14 +626,8 @@ void main() {
 		curVal = vec4(l1Bent, meanVis);
 	}
 
-	if (uVolHistValid != 0 && curVal.a >= 0.0) {
-		ivec3 prevVox = vox + ivec3(round((uVolMin - uPrevVolMin) / voxelStep));
-		if (all(greaterThanEqual(prevVox, ivec3(0))) && all(lessThan(prevVox, sz))) {
-			vec4 prevVal = texelFetch(uPrevHistVolume, prevVox, 0);
-			if (prevVal.a >= 0.0) {
-				curVal = mix(prevVal, curVal, 0.2);
-			}
-		}
+	if (hasValidPrev && curVal.a >= 0.0) {
+		curVal = mix(prevVal, curVal, 0.2);
 	}
 
 	imageStore(uOutAOVolume, vox, curVal);
@@ -801,9 +838,12 @@ void main() {
 	// 2. Ray-trace hemisphere AO against BVH
 	float effRadius = max(uRayRadius * localRadiusMult, 0.01);
 	int spp = clamp(uSamplesPerPixel, 1, 16);
+	float j0 = ignNoise(vec2(px));
+	float j1 = ignNoise(vec2(px) + vec2(5.588238, 5.588238));
 	vec2 baseJitter = (uTemporalAccum != 0)
-		? vec2(ignNoise(vec2(px) + float(uFrameIdx % 128) * 0.73), ignNoise(vec2(px.yx) + float((uFrameIdx + 31) % 128) * 1.19))
-		: vec2(ignNoise(vec2(px)), ignNoise(vec2(px.yx) + vec2(13.7, 29.3)));
+		? vec2(fract(j0 + float(uFrameIdx & 255) * 0.7548776662),
+			   fract(j1 + float(uFrameIdx & 255) * 0.5698402910))
+		: vec2(j0, j1);
 
 	vec3 rayOrigin = worldPos + N * max(uRayBias, dist * 0.0005);
 	bool hasTLAS = (uHasTLAS != 0);
@@ -894,12 +934,11 @@ void main() {
 	}
 
 	// 5. Direct Light Preservation (evaluates actual scene lights & shadows against ambient)
-	if (uDirectPreservation > 0.001 && uNumLights > 0) {
+	if (uDirectPreservation > 0.001 && uNumLights > 0 && min(finalRGB.r, min(finalRGB.g, finalRGB.b)) < 0.995) {
 		vec3 directIrrad = vec3(0.0);
 		vec3 shadowOrigin = worldPos + N * max(uRayBias, dist * 0.001);
 
-		for (int li = 0; li < 32; li++) {
-			if (li >= uNumLights) break;
+		for (int li = 0; li < uNumLights; li++) {
 			RTAOLight light = lights[li];
 			int ltype = int(light.dirType.w + 0.5);
 
@@ -1065,23 +1104,52 @@ void main() {
 		if (prevClip.w > 0.001) {
 			vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
 			if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
-				vec4 hist = textureLod(uHistoryTex, prevUv, 0.0);
 				float prevDist = length(uPrevCamPos - worldPos);
-				if (hist.a >= 0.0 && abs(prevDist - hist.a) < max(0.08, prevDist * 0.05)) {
+				float distTol = max(0.08, prevDist * 0.05);
+				vec2 hCoord = prevUv * vec2(sz) - 0.5;
+				ivec2 hBase = ivec2(floor(hCoord));
+				vec2 hf = clamp(hCoord - vec2(hBase), vec2(0.0), vec2(1.0));
+				ivec2 hMax = sz - 1;
+
+				vec3 hSum = vec3(0.0);
+				float hwSum = 0.0;
+				for (int hy = 0; hy <= 1; hy++) {
+					float wy = (hy == 0) ? (1.0 - hf.y) : hf.y;
+					for (int hx = 0; hx <= 1; hx++) {
+						float wx = (hx == 0) ? (1.0 - hf.x) : hf.x;
+						vec4 hs = texelFetch(uHistoryTex, clamp(hBase + ivec2(hx, hy), ivec2(0), hMax), 0);
+						if (hs.a >= 0.0 && abs(prevDist - hs.a) < distTol) {
+							float w = wx * wy;
+							hSum += hs.rgb * w;
+							hwSum += w;
+						}
+					}
+				}
+
+				if (hwSum > 1e-4) {
+					vec3 m1 = vec3(0.0);
+					vec3 m2 = vec3(0.0);
 					vec3 nMin = cur.rgb;
 					vec3 nMax = cur.rgb;
+					float cnt = 0.0;
 					for (int dy = -1; dy <= 1; dy++) {
 						for (int dx = -1; dx <= 1; dx++) {
 							ivec2 np = clamp(px + ivec2(dx, dy), ivec2(0), sz - 1);
 							vec4 nc = texelFetch(uRawTex, np, 0);
-							if (nc.a >= 0.0) {
+							if (nc.a >= 0.0 && abs(centerDist - nc.a) < max(0.25, centerDist * 0.12)) {
+								m1 += nc.rgb;
+								m2 += nc.rgb * nc.rgb;
 								nMin = min(nMin, nc.rgb);
 								nMax = max(nMax, nc.rgb);
+								cnt += 1.0;
 							}
 						}
 					}
-					vec3 pad = max((nMax - nMin) * 0.2, vec3(0.015));
-					vec3 clampedHist = clamp(hist.rgb, max(vec3(0.0), nMin - pad), min(vec3(1.0), nMax + pad));
+					vec3 mean = (cnt > 0.5) ? (m1 / cnt) : cur.rgb;
+					vec3 stddev = (cnt > 0.5) ? sqrt(max(m2 / cnt - mean * mean, vec3(0.0))) : vec3(0.0);
+					vec3 bMin = max(nMin, mean - stddev * 1.5 - vec3(0.015));
+					vec3 bMax = min(nMax, mean + stddev * 1.5 + vec3(0.015));
+					vec3 clampedHist = clamp(hSum / hwSum, max(vec3(0.0), bMin), min(vec3(1.0), bMax));
 					cur.rgb = mix(clampedHist, cur.rgb, clamp(uTemporalBlend, 0.02, 1.0));
 				}
 			}
@@ -1126,6 +1194,7 @@ void main() {
 	vec3 sumRGB = center.rgb * 0.25;
 	float wSum = 0.25;
 
+	float invCenterDist = 1.0 / max(center.a, 0.25);
 	const float kernel[3] = float[3](0.25, 0.5, 0.25);
 	for (int dy = -1; dy <= 1; dy++) {
 		for (int dx = -1; dx <= 1; dx++) {
@@ -1137,9 +1206,9 @@ void main() {
 			if (dot(nNR.xyz, nNR.xyz) < 0.01) continue;
 
 			float kw = kernel[dx + 1] * kernel[dy + 1];
-			float nw = pow(max(0.0, dot(cN, normalize(nNR.xyz))), 16.0);
-			float dw = exp(-abs(center.a - nc.a) * 3.5);
-			float w = kw * nw * dw;
+			float nd = max(0.0, dot(cN, normalize(nNR.xyz)));
+			float relD = abs(center.a - nc.a) * invCenterDist;
+			float w = kw * exp(-((1.0 - nd) * 16.0) - (relD * relD * 180.0));
 
 			sumRGB += nc.rgb * w;
 			wSum += w;

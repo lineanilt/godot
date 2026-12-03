@@ -39,6 +39,9 @@
 #ifndef GL_TEXTURE_FETCH_BARRIER_BIT
 #define GL_TEXTURE_FETCH_BARRIER_BIT 0x00000008
 #endif
+#ifndef GL_READ_ONLY
+#define GL_READ_ONLY 0x88B8
+#endif
 #ifndef GL_WRITE_ONLY
 #define GL_WRITE_ONLY 0x88B9
 #endif
@@ -47,6 +50,9 @@
 #endif
 #ifndef GL_DEPTH_CLAMP
 #define GL_DEPTH_CLAMP 0x864F
+#endif
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
 #endif
 #ifndef GL_RGBA16F
 #define GL_RGBA16F 0x881A
@@ -85,41 +91,55 @@ void main() {
 		float fullD = textureLod(uDepthTex, vUv, 0.0).r;
 		float fullZ = linearizeDepth(fullD, vUv);
 
-		vec2 lowSize = vec2(textureSize(uFogTex, 0));
-		vec2 invLow = 1.0 / max(lowSize, vec2(1.0));
-		vec2 fcoord = vUv * lowSize - 0.5;
-		vec2 base = floor(fcoord);
-		vec2 f = clamp(fcoord - base, vec2(0.0), vec2(1.0));
+		ivec2 lowSize = textureSize(uFogTex, 0);
+		ivec2 maxIdx = lowSize - 1;
+		vec2 fcoord = vUv * vec2(lowSize) - 0.5;
+		ivec2 base = ivec2(floor(fcoord));
+		vec2 f = clamp(fcoord - vec2(base), vec2(0.0), vec2(1.0));
 
-		vec2 uv00 = clamp((base + vec2(0.5, 0.5)) * invLow, vec2(0.0), vec2(1.0));
-		vec2 uv10 = clamp((base + vec2(1.5, 0.5)) * invLow, vec2(0.0), vec2(1.0));
-		vec2 uv01 = clamp((base + vec2(0.5, 1.5)) * invLow, vec2(0.0), vec2(1.0));
-		vec2 uv11 = clamp((base + vec2(1.5, 1.5)) * invLow, vec2(0.0), vec2(1.0));
+		float sigma = max(0.04, fullZ * 0.02);
+		float invTwoSigma2 = 0.5 / (sigma * sigma);
 
-		float z00 = textureLod(uLowDepthTex, uv00, 0.0).r;
-		float z10 = textureLod(uLowDepthTex, uv10, 0.0).r;
-		float z01 = textureLod(uLowDepthTex, uv01, 0.0).r;
-		float z11 = textureLod(uLowDepthTex, uv11, 0.0).r;
+		vec4 fogSum = vec4(0.0);
+		float wSum = 0.0;
+		vec4 bestFog = vec4(0.0);
+		float bestDiff = 1e20;
 
-		float sigma = max(0.05, fullZ * 0.025);
-		float d00 = (fullZ - z00) / sigma;
-		float d10 = (fullZ - z10) / sigma;
-		float d01 = (fullZ - z01) / sigma;
-		float d11 = (fullZ - z11) / sigma;
-		float w00 = ((1.0 - f.x) * (1.0 - f.y)) * exp(-0.5 * d00 * d00);
-		float w10 = (f.x * (1.0 - f.y)) * exp(-0.5 * d10 * d10);
-		float w01 = ((1.0 - f.x) * f.y) * exp(-0.5 * d01 * d01);
-		float w11 = (f.x * f.y) * exp(-0.5 * d11 * d11);
+		for (int dy = 0; dy <= 1; dy++) {
+			float wy = (dy == 0) ? (1.0 - f.y) : f.y;
+			for (int dx = 0; dx <= 1; dx++) {
+				float wx = (dx == 0) ? (1.0 - f.x) : f.x;
+				ivec2 c = clamp(base + ivec2(dx, dy), ivec2(0), maxIdx);
+				float zn = texelFetch(uLowDepthTex, c, 0).r;
+				vec4 fn = texelFetch(uFogTex, c, 0);
+				float dz = abs(fullZ - zn);
+				if (dz < bestDiff) {
+					bestDiff = dz;
+					bestFog = fn;
+				}
+				float w = wx * wy * exp(-dz * dz * invTwoSigma2);
+				fogSum += fn * w;
+				wSum += w;
+			}
+		}
 
-		float wSum = w00 + w10 + w01 + w11;
-		vec4 s00 = textureLod(uFogTex, uv00, 0.0);
-		vec4 s10 = textureLod(uFogTex, uv10, 0.0);
-		vec4 s01 = textureLod(uFogTex, uv01, 0.0);
-		vec4 s11 = textureLod(uFogTex, uv11, 0.0);
-
-		fog = (wSum > 0.000001)
-			? (s00 * w00 + s10 * w10 + s01 * w01 + s11 * w11) / wSum
-			: textureLod(uFogTex, vUv, 0.0);
+		if (wSum > 1e-4) {
+			fog = fogSum / wSum;
+		} else {
+			ivec2 center = clamp(ivec2(round(fcoord)), ivec2(0), maxIdx);
+			for (int oy = -1; oy <= 1; oy++) {
+				for (int ox = -1; ox <= 1; ox++) {
+					ivec2 c = clamp(center + ivec2(ox, oy), ivec2(0), maxIdx);
+					float zn = texelFetch(uLowDepthTex, c, 0).r;
+					float dz = abs(fullZ - zn);
+					if (dz < bestDiff) {
+						bestDiff = dz;
+						bestFog = texelFetch(uFogTex, c, 0);
+					}
+				}
+			}
+			fog = bestFog;
+		}
 	} else {
 		fog = textureLod(uFogTex, vUv, 0.0);
 	}
@@ -297,6 +317,42 @@ void VolumetricFog::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_omni_ss_shadow_strength", "strength"), &VolumetricFog::set_omni_ss_shadow_strength);
 	ClassDB::bind_method(D_METHOD("get_omni_ss_shadow_strength"), &VolumetricFog::get_omni_ss_shadow_strength);
 
+	ClassDB::bind_method(D_METHOD("set_dust_motes_enabled", "enable"), &VolumetricFog::set_dust_motes_enabled);
+	ClassDB::bind_method(D_METHOD("is_dust_motes_enabled"), &VolumetricFog::is_dust_motes_enabled);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_count", "count"), &VolumetricFog::set_dust_motes_count);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_count"), &VolumetricFog::get_dust_motes_count);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_max_distance", "distance"), &VolumetricFog::set_dust_motes_max_distance);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_max_distance"), &VolumetricFog::get_dust_motes_max_distance);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_distance_fade", "fade"), &VolumetricFog::set_dust_motes_distance_fade);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_distance_fade"), &VolumetricFog::get_dust_motes_distance_fade);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_size", "size"), &VolumetricFog::set_dust_motes_size);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_size"), &VolumetricFog::get_dust_motes_size);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_brightness", "brightness"), &VolumetricFog::set_dust_motes_brightness);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_brightness"), &VolumetricFog::get_dust_motes_brightness);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_color", "color"), &VolumetricFog::set_dust_motes_color);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_color"), &VolumetricFog::get_dust_motes_color);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_anisotropy", "anisotropy"), &VolumetricFog::set_dust_motes_anisotropy);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_anisotropy"), &VolumetricFog::get_dust_motes_anisotropy);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_ambient_affect", "affect"), &VolumetricFog::set_dust_motes_ambient_affect);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_ambient_affect"), &VolumetricFog::get_dust_motes_ambient_affect);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_swirl_speed", "speed"), &VolumetricFog::set_dust_motes_swirl_speed);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_swirl_speed"), &VolumetricFog::get_dust_motes_swirl_speed);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_swirl_amplitude", "amplitude"), &VolumetricFog::set_dust_motes_swirl_amplitude);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_swirl_amplitude"), &VolumetricFog::get_dust_motes_swirl_amplitude);
+
+	ClassDB::bind_method(D_METHOD("set_dust_motes_follow_fog_density", "follow"), &VolumetricFog::set_dust_motes_follow_fog_density);
+	ClassDB::bind_method(D_METHOD("get_dust_motes_follow_fog_density"), &VolumetricFog::get_dust_motes_follow_fog_density);
+
 	ClassDB::bind_method(D_METHOD("get_fog_texture"), &VolumetricFog::get_fog_texture);
 	ClassDB::bind_method(D_METHOD("_on_frame_pre_draw"), &VolumetricFog::_on_frame_pre_draw);
 
@@ -347,7 +403,7 @@ void VolumetricFog::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "directional_update_interval", PROPERTY_HINT_RANGE, "1,10,1"), "set_directional_update_interval", "get_directional_update_interval");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "directional_cull_mask_override", PROPERTY_HINT_LAYERS_3D_RENDER), "set_directional_cull_mask_override", "get_directional_cull_mask_override");
 
-	ADD_GROUP("Spot Lights (Depth Texture)", "spot_");
+	ADD_GROUP("Spot Lights (Depth Texture)", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "spot_lights_enabled"), "set_spot_lights_enabled", "are_spot_lights_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_spot_lights", PROPERTY_HINT_RANGE, "0,6,1"), "set_max_spot_lights", "get_max_spot_lights");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "spot_depth_resolution", PROPERTY_HINT_ENUM, "128:128,256:256,512:512,1024:1024"), "set_spot_depth_resolution", "get_spot_depth_resolution");
@@ -356,7 +412,7 @@ void VolumetricFog::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "spot_update_interval", PROPERTY_HINT_RANGE, "1,10,1"), "set_spot_update_interval", "get_spot_update_interval");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "spot_cull_mask_override", PROPERTY_HINT_LAYERS_3D_RENDER), "set_spot_cull_mask_override", "get_spot_cull_mask_override");
 
-	ADD_GROUP("Omni Lights (Screen-Space)", "omni_");
+	ADD_GROUP("Omni Lights (Screen-Space)", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "omni_lights_enabled"), "set_omni_lights_enabled", "are_omni_lights_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_omni_lights", PROPERTY_HINT_RANGE, "0,16,1"), "set_max_omni_lights", "get_max_omni_lights");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "omni_screen_space_shadows"), "set_omni_screen_space_shadows", "get_omni_screen_space_shadows");
@@ -364,6 +420,20 @@ void VolumetricFog::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::REAL, "omni_ss_shadow_thickness", PROPERTY_HINT_RANGE, "0.05,5.0,0.05"), "set_omni_ss_shadow_thickness", "get_omni_ss_shadow_thickness");
 	ADD_PROPERTY(PropertyInfo(Variant::REAL, "omni_ss_shadow_softness", PROPERTY_HINT_RANGE, "0.01,2.0,0.02"), "set_omni_ss_shadow_softness", "get_omni_ss_shadow_softness");
 	ADD_PROPERTY(PropertyInfo(Variant::REAL, "omni_ss_shadow_strength", PROPERTY_HINT_RANGE, "0,1,0.02"), "set_omni_ss_shadow_strength", "get_omni_ss_shadow_strength");
+
+	ADD_GROUP("Dust Motes", "dust_motes_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "dust_motes_enabled"), "set_dust_motes_enabled", "is_dust_motes_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "dust_motes_count", PROPERTY_HINT_RANGE, "0,32000,100"), "set_dust_motes_count", "get_dust_motes_count");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_max_distance", PROPERTY_HINT_RANGE, "2,200,0.5,or_greater"), "set_dust_motes_max_distance", "get_dust_motes_max_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_distance_fade", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_dust_motes_distance_fade", "get_dust_motes_distance_fade");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_size", PROPERTY_HINT_RANGE, "0.001,0.25,0.001,or_greater"), "set_dust_motes_size", "get_dust_motes_size");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_brightness", PROPERTY_HINT_RANGE, "0,16,0.05,or_greater"), "set_dust_motes_brightness", "get_dust_motes_brightness");
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "dust_motes_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_dust_motes_color", "get_dust_motes_color");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_anisotropy", PROPERTY_HINT_RANGE, "-0.9,0.95,0.02"), "set_dust_motes_anisotropy", "get_dust_motes_anisotropy");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_ambient_affect", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_dust_motes_ambient_affect", "get_dust_motes_ambient_affect");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_swirl_speed", PROPERTY_HINT_RANGE, "0,10,0.05"), "set_dust_motes_swirl_speed", "get_dust_motes_swirl_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_swirl_amplitude", PROPERTY_HINT_RANGE, "0,4,0.05"), "set_dust_motes_swirl_amplitude", "get_dust_motes_swirl_amplitude");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "dust_motes_follow_fog_density", PROPERTY_HINT_RANGE, "0,1,0.02"), "set_dust_motes_follow_fog_density", "get_dust_motes_follow_fog_density");
 
 	BIND_ENUM_CONSTANT(STEP_LINEAR);
 	BIND_ENUM_CONSTANT(STEP_QUADRATIC);
@@ -893,7 +963,8 @@ void VolumetricFog::_collect_scene_snapshot() {
 	bool has_any_fog = (density > 0.00001f) ||
 			(emission_energy > 0.00001f && emission.to_linear().get_v() > 0.0001f) ||
 			!local_vols.empty() ||
-			!baked_vols.empty();
+			!baked_vols.empty() ||
+			(dust_motes_enabled && dust_motes_count > 0 && dust_motes_brightness > 0.0001f);
 
 	if (!has_any_fog) {
 		_detach_all_viewports();
@@ -1157,8 +1228,8 @@ void VolumetricFog::_collect_scene_snapshot() {
 	}
 #endif
 
-	// Skip real-time dynamic light shadows if fog is purely baked
-	bool needs_dynamic_light_shadows = (density > 0.00001f) || !local_vols.empty();
+	// Skip real-time dynamic light shadows only if both fog and dust motes are purely baked/off
+	bool needs_dynamic_light_shadows = (density > 0.00001f) || !local_vols.empty() || (dust_motes_enabled && dust_motes_count > 0);
 
 	// Directional Lights
 	snapshot.dir_lights.clear();
@@ -1429,8 +1500,9 @@ bool VolumetricFog::_init_gl_resources() {
 	denoise_program = GL43EffectHelpers::link_compute_program(VolumetricsShaders::DENOISE_COMPUTE_GLSL, "VolumetricFog", "Denoise");
 	finalize_program = GL43EffectHelpers::link_compute_program(VolumetricsShaders::FINALIZE_COMPUTE_GLSL, "VolumetricFog", "Finalize");
 	composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), VOLUMETRICS_COMPOSITE_FRAG_GLSL, "VolumetricFog", "Composite");
+	dust_program = GL43EffectHelpers::link_vf_program(VolumetricsShaders::DUST_MOTES_VERT_GLSL, VolumetricsShaders::DUST_MOTES_FRAG_GLSL, "VolumetricFog", "DustMotes");
 
-	if (!depth_program || !raymarch_program || !temporal_program || !denoise_program || !finalize_program || !composite_program) {
+	if (!depth_program || !raymarch_program || !temporal_program || !denoise_program || !finalize_program || !composite_program || !dust_program) {
 		return false;
 	}
 
@@ -1470,6 +1542,11 @@ void VolumetricFog::_cleanup_gl_resources() {
 		return;
 	}
 
+	if (frame_fence) {
+		SharedGL43Context::get_singleton()->delete_fence(frame_fence);
+		frame_fence = nullptr;
+	}
+
 	for (auto &kv : mesh_cache) {
 		if (kv.second.gl_vao) glDeleteVertexArrays(1, &kv.second.gl_vao);
 		if (kv.second.gl_vbo) glDeleteBuffers(1, &kv.second.gl_vbo);
@@ -1494,6 +1571,7 @@ void VolumetricFog::_cleanup_gl_resources() {
 	if (denoise_program) { glDeleteProgram(denoise_program); denoise_program = 0; }
 	if (finalize_program) { glDeleteProgram(finalize_program); finalize_program = 0; }
 	if (composite_program) { glDeleteProgram(composite_program); composite_program = 0; }
+	if (dust_program) { glDeleteProgram(dust_program); dust_program = 0; }
 
 	for (auto &kv : viewport_states) {
 		ViewportRenderState &st = kv.second;
@@ -1621,16 +1699,45 @@ void VolumetricFog::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_
 
 	RID fog_rid;
 	RID low_depth_rid;
+	bool has_vsnap = false;
+	ViewportSnapshot vsnap_copy;
+	int dir_count = 0;
+	int spot_count = 0;
+	int omni_count = 0;
+	int local_count = 0;
+	int baked_count = 0;
+	RID dir0_proj_rid;
+	std::vector<RID> baked_rids_copy;
 	{
 		MutexLock lock(scene_mutex);
 		if (!snapshot.valid) return;
+		uint32_t matched_vp_id = 0;
 		for (const auto &kv : viewport_states) {
 			if (kv.second.color_tex_rid == p_ctx.color_tex_rid && kv.second.active_composite && kv.second.fog_texture.is_valid() && kv.second.low_depth_texture.is_valid()) {
+				matched_vp_id = kv.first;
 				fog_rid = kv.second.fog_texture->get_rid();
 				low_depth_rid = kv.second.low_depth_texture->get_rid();
 				break;
 			}
 		}
+		if (matched_vp_id != 0) {
+			for (size_t i = 0; i < snapshot.viewports.size(); i++) {
+				if (snapshot.viewports[i].vp_id == matched_vp_id) {
+					vsnap_copy = snapshot.viewports[i];
+					has_vsnap = true;
+					break;
+				}
+			}
+		}
+		dir_count = (int)snapshot.dir_lights.size();
+		spot_count = (int)snapshot.spot_lights.size();
+		omni_count = (int)snapshot.omni_lights.size();
+		local_count = (int)snapshot.local_volumes.size();
+		baked_count = (int)snapshot.baked_volumes.size();
+		if (!snapshot.dir_meta.empty()) {
+			dir0_proj_rid = snapshot.dir_meta[0].proj_tex_rid;
+		}
+		baked_rids_copy = snapshot.baked_tex_rids;
 	}
 	if (!fog_rid.is_valid() || !low_depth_rid.is_valid()) return;
 
@@ -1660,6 +1767,133 @@ void VolumetricFog::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_
 	glBlendFuncSeparate(GL_ONE, GL_SRC_ALPHA, GL_ZERO, GL_ONE);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glDisable(GL_BLEND);
+
+	if (dust_motes_enabled && dust_motes_count > 0 && dust_motes_brightness > 0.0001f && has_vsnap && dust_program != 0) {
+		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssbo_dir_lights);
+		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, ssbo_spot_lights);
+		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, ssbo_omni_lights);
+		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, ssbo_local_vols);
+		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, ssbo_baked_vols);
+
+		glUseProgram(dust_program);
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, p_ctx.depth_tex_id);
+		glUniform1i(glGetUniformLocation(dust_program, "uSceneDepthTex"), 0);
+
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, dir_depth_array ? dir_depth_array : dummy_gl_2d);
+		glUniform1i(glGetUniformLocation(dust_program, "uDirDepthArray"), 1);
+
+		glActiveTexture(GL_TEXTURE2);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, spot_depth_array ? spot_depth_array : dummy_gl_2d);
+		glUniform1i(glGetUniformLocation(dust_program, "uSpotDepthArray"), 2);
+
+		int dir0_has_proj = 0;
+		int dir0_proj_to_lin = 0;
+		glActiveTexture(GL_TEXTURE3);
+		glBindTexture(GL_TEXTURE_2D, dummy_gl_2d);
+		if (dir0_proj_rid.is_valid()) {
+			RasterizerStorageGLES3::Texture *pt = rs->texture_owner.getornull(dir0_proj_rid);
+			if (pt) pt = pt->get_ptr();
+			if (pt && pt->tex_id != 0) {
+				dir0_has_proj = 1;
+				glBindTexture(GL_TEXTURE_2D, pt->tex_id);
+				GLint int_fmt = 0;
+				glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &int_fmt);
+				bool is_hdr_fmt = (int_fmt == 0x881A || int_fmt == 0x881B || int_fmt == 0x8814 || int_fmt == 0x8815);
+				dir0_proj_to_lin = (!GL43EffectHelpers::is_srgb_gl_format((int32_t)int_fmt) && !is_hdr_fmt) ? 1 : 0;
+			}
+		}
+		glUniform1i(glGetUniformLocation(dust_program, "uDirProj0"), 3);
+		glUniform1i(glGetUniformLocation(dust_program, "uDir0HasProj"), dir0_has_proj);
+		glUniform1i(glGetUniformLocation(dust_program, "uDir0ProjToLinear"), dir0_proj_to_lin);
+
+		for (int b = 0; b < MAX_BAKED_VOLUMES; b++) {
+			glActiveTexture(GL_TEXTURE4 + b);
+			GLuint tex3d = dummy_gl_3d;
+			if (b < (int)baked_rids_copy.size() && baked_rids_copy[b].is_valid()) {
+				RasterizerStorageGLES3::Texture *bt = rs->texture_owner.getornull(baked_rids_copy[b]);
+				if (bt) bt = bt->get_ptr();
+				if (bt && bt->tex_id != 0) {
+					tex3d = bt->tex_id;
+				}
+			}
+			glBindTexture(GL_TEXTURE_3D, tex3d);
+			char uname[16];
+			snprintf(uname, sizeof(uname), "uBakedTex%d", b);
+			glUniform1i(glGetUniformLocation(dust_program, uname), 4 + b);
+		}
+
+		glUniformMatrix4fv(glGetUniformLocation(dust_program, "uViewMat"), 1, GL_FALSE, vsnap_copy.view_mat);
+		glUniformMatrix4fv(glGetUniformLocation(dust_program, "uProj"), 1, GL_FALSE, vsnap_copy.proj_mat);
+		glUniformMatrix4fv(glGetUniformLocation(dust_program, "uInvProj"), 1, GL_FALSE, p_ctx.inv_proj_mat);
+		glUniform3f(glGetUniformLocation(dust_program, "uCamPos"), vsnap_copy.cam_pos[0], vsnap_copy.cam_pos[1], vsnap_copy.cam_pos[2]);
+		glUniform2f(glGetUniformLocation(dust_program, "uViewportSize"), (float)p_ctx.width, (float)p_ctx.height);
+
+		float eff_dust_dist = MIN(dust_motes_max_distance, vsnap_copy.eff_max_distance);
+		glUniform1f(glGetUniformLocation(dust_program, "uTime"), noise_time);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustBoxSize"), MAX(eff_dust_dist * 2.0f, 2.0f));
+		glUniform1f(glGetUniformLocation(dust_program, "uDustMaxDistance"), eff_dust_dist);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustDistanceFade"), dust_motes_distance_fade);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustSize"), dust_motes_size);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustBrightness"), dust_motes_brightness);
+		Color dc_lin = dust_motes_color.to_linear();
+		glUniform3f(glGetUniformLocation(dust_program, "uDustColor"), dc_lin.r, dc_lin.g, dc_lin.b);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustAnisotropy"), dust_motes_anisotropy);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustAmbientAffect"), dust_motes_ambient_affect);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustSwirlSpeed"), dust_motes_swirl_speed);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustSwirlAmp"), dust_motes_swirl_amplitude);
+		glUniform1f(glGetUniformLocation(dust_program, "uDustFollowFog"), dust_motes_follow_fog_density);
+		glUniform3f(glGetUniformLocation(dust_program, "uWind"), (float)noise_wind.x, (float)noise_wind.y, (float)noise_wind.z);
+
+		Color alb_lin = albedo.to_linear();
+		glUniform1f(glGetUniformLocation(dust_program, "uGlobalDensity"), density);
+		glUniform3f(glGetUniformLocation(dust_program, "uGlobalAlbedo"), alb_lin.r, alb_lin.g, alb_lin.b);
+		glUniform3f(glGetUniformLocation(dust_program, "uAmbientColor"), vsnap_copy.amb_color[0], vsnap_copy.amb_color[1], vsnap_copy.amb_color[2]);
+		glUniform1f(glGetUniformLocation(dust_program, "uAnisotropy"), anisotropy);
+
+		glUniform1i(glGetUniformLocation(dust_program, "uHeightFogEnabled"), height_fog_enabled ? 1 : 0);
+		glUniform1f(glGetUniformLocation(dust_program, "uHeightFogBase"), height_fog_base_height);
+		glUniform1f(glGetUniformLocation(dust_program, "uHeightFogFalloff"), height_fog_falloff);
+
+		glUniform1i(glGetUniformLocation(dust_program, "uNoiseEnabled"), noise_enabled ? 1 : 0);
+		glUniform1f(glGetUniformLocation(dust_program, "uNoiseScale"), noise_scale);
+		glUniform1f(glGetUniformLocation(dust_program, "uNoiseStrength"), noise_strength);
+		Vector3 noff = noise_wind * noise_time;
+		glUniform3f(glGetUniformLocation(dust_program, "uNoiseOffset"), (float)noff.x, (float)noff.y, (float)noff.z);
+
+		glUniform1i(glGetUniformLocation(dust_program, "uFocusActive"), vsnap_copy.focus_active ? 1 : 0);
+		glUniform3f(glGetUniformLocation(dust_program, "uFocusPos"), vsnap_copy.focus_pos[0], vsnap_copy.focus_pos[1], vsnap_copy.focus_pos[2]);
+		glUniform1f(glGetUniformLocation(dust_program, "uFocusRadius"), vsnap_copy.focus_radius);
+		glUniform1f(glGetUniformLocation(dust_program, "uFocusFalloff"), vsnap_copy.focus_falloff);
+		glUniform1f(glGetUniformLocation(dust_program, "uFocusDensityMult"), vsnap_copy.focus_density_mult);
+
+		glUniform1i(glGetUniformLocation(dust_program, "uDirCount"), dir_count);
+		glUniform1i(glGetUniformLocation(dust_program, "uDirRes"), directional_depth_resolution);
+		glUniform1i(glGetUniformLocation(dust_program, "uSpotCount"), spot_count);
+		glUniform1f(glGetUniformLocation(dust_program, "uSpotNearPlane"), spot_near_plane);
+		glUniform1i(glGetUniformLocation(dust_program, "uSpotRes"), spot_depth_resolution);
+		glUniform1i(glGetUniformLocation(dust_program, "uOmniCount"), omni_count);
+		glUniform1i(glGetUniformLocation(dust_program, "uLocalCount"), local_count);
+		glUniform1i(glGetUniformLocation(dust_program, "uBakedCount"), baked_count);
+
+		glEnable(GL_BLEND);
+		glBlendEquation(GL_FUNC_ADD);
+		glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+		glDrawArraysInstanced(GL_TRIANGLES, 0, 6, dust_motes_count);
+		glDisable(GL_BLEND);
+
+		for (int i = 0; i < 5; i++) {
+			glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)i, 0);
+		}
+		for (int i = 0; i < 8; i++) {
+			glActiveTexture(GL_TEXTURE0 + i);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+			glBindTexture(GL_TEXTURE_3D, 0);
+		}
+	}
 }
 
 void VolumetricFog::_on_frame_pre_draw() {
@@ -1684,6 +1918,13 @@ void VolumetricFog::_on_frame_pre_draw() {
 	SharedGL43Context::ScopedScope gl43;
 	if (!gl43.is_active()) {
 		return;
+	}
+
+	if (frame_fence) {
+		if (!SharedGL43Context::get_singleton()->wait_fence(frame_fence, 16000000ULL)) {
+			return;
+		}
+		frame_fence = nullptr;
 	}
 
 	if (!_init_gl_resources()) {
@@ -1844,14 +2085,17 @@ void VolumetricFog::_on_frame_pre_draw() {
 		glDisable(GL_DEPTH_CLAMP);
 	}
 
-	// 1C. Spot Light Depth Passes
+	// 1C. Spot Light Depth Passes (time-sliced 1 spot per frame after initial fill)
 	spot_shadow_frame++;
 	bool update_spot = spot_depth_force_refresh || (spot_update_interval <= 1) || ((spot_shadow_frame % (uint64_t)spot_update_interval) == 0);
 	if (update_spot && !snapshot.spot_meta.empty()) {
+		bool full_spot_refresh = spot_depth_force_refresh;
 		spot_depth_force_refresh = false;
+		size_t target_spot = (size_t)(spot_shadow_frame % snapshot.spot_meta.size());
 		glBindFramebuffer(GL_FRAMEBUFFER, spot_depth_fbo);
 		glViewport(0, 0, spot_depth_resolution, spot_depth_resolution);
 		for (size_t s = 0; s < snapshot.spot_meta.size(); s++) {
+			if (!full_spot_refresh && snapshot.spot_meta.size() > 1 && s != target_spot) continue;
 			const SpotShadowMeta &sm = snapshot.spot_meta[s];
 			if (!sm.has_shadow) continue;
 			glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, spot_depth_array, 0, (GLint)s);
@@ -1887,11 +2131,14 @@ void VolumetricFog::_on_frame_pre_draw() {
 	// =========================================================
 	// 3. PER-VIEWPORT CAMERA DEPTH, RAYMARCH, TEMPORAL, DENOISE & FINALIZE
 	// =========================================================
+	size_t rr_vp = snapshot.viewports.empty() ? 0 : (size_t)(vp_rr_index % snapshot.viewports.size());
+	vp_rr_index++;
 	for (size_t vi = 0; vi < snapshot.viewports.size(); vi++) {
 		const ViewportSnapshot &vsnap = snapshot.viewports[vi];
 		auto st_it = viewport_states.find(vsnap.vp_id);
 		if (st_it == viewport_states.end()) continue;
 		ViewportRenderState &vst = st_it->second;
+		if (snapshot.viewports.size() > 1 && vst.has_rendered && vi != rr_vp) continue;
 
 		RasterizerStorageGLES3::Texture *godot_fog_tex = rs->texture_owner.getornull(vst.fog_texture->get_rid());
 		RasterizerStorageGLES3::Texture *godot_depth_tex = rs->texture_owner.getornull(vst.low_depth_texture->get_rid());
@@ -2138,8 +2385,11 @@ void VolumetricFog::_on_frame_pre_draw() {
 
 		gl43_ctx->dispatch_compute(gx, gy, 1);
 		gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+		vst.has_rendered = true;
 	}
 
+	SharedGL43Context::get_singleton()->bind_image_texture(0, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+	SharedGL43Context::get_singleton()->bind_image_texture(1, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
 	for (int i = 0; i < 5; i++) {
 		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)i, 0);
 	}
@@ -2155,6 +2405,7 @@ void VolumetricFog::_on_frame_pre_draw() {
 	glBindVertexArray(0);
 	glUseProgram(0);
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	frame_fence = SharedGL43Context::get_singleton()->create_fence();
 }
 
 void VolumetricFog::set_enabled(bool p_enabled) {
@@ -2334,4 +2585,44 @@ void VolumetricFog::set_omni_ss_shadow_softness(float p_softness) {
 
 void VolumetricFog::set_omni_ss_shadow_strength(float p_strength) {
 	omni_ss_shadow_strength = CLAMP(p_strength, 0.0f, 1.0f);
+}
+
+void VolumetricFog::set_dust_motes_count(int p_count) {
+	dust_motes_count = CLAMP(p_count, 0, 32000);
+}
+
+void VolumetricFog::set_dust_motes_max_distance(float p_dist) {
+	dust_motes_max_distance = MAX(p_dist, 1.0f);
+}
+
+void VolumetricFog::set_dust_motes_distance_fade(float p_fade) {
+	dust_motes_distance_fade = CLAMP(p_fade, 0.0f, 1.0f);
+}
+
+void VolumetricFog::set_dust_motes_size(float p_size) {
+	dust_motes_size = MAX(p_size, 0.0005f);
+}
+
+void VolumetricFog::set_dust_motes_brightness(float p_brightness) {
+	dust_motes_brightness = MAX(p_brightness, 0.0f);
+}
+
+void VolumetricFog::set_dust_motes_anisotropy(float p_anisotropy) {
+	dust_motes_anisotropy = CLAMP(p_anisotropy, -0.9f, 0.95f);
+}
+
+void VolumetricFog::set_dust_motes_ambient_affect(float p_affect) {
+	dust_motes_ambient_affect = CLAMP(p_affect, 0.0f, 1.0f);
+}
+
+void VolumetricFog::set_dust_motes_swirl_speed(float p_speed) {
+	dust_motes_swirl_speed = MAX(p_speed, 0.0f);
+}
+
+void VolumetricFog::set_dust_motes_swirl_amplitude(float p_amp) {
+	dust_motes_swirl_amplitude = MAX(p_amp, 0.0f);
+}
+
+void VolumetricFog::set_dust_motes_follow_fog_density(float p_follow) {
+	dust_motes_follow_fog_density = CLAMP(p_follow, 0.0f, 1.0f);
 }

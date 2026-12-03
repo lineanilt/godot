@@ -123,8 +123,9 @@ private:
 	MaskSnapshot mask_snapshot;
 	GL43Raytracer mask_raytracer;
 	GL43TextureArrayPool mask_tex_pool;
-	bool gl_attempted = false;
+	bool gl_failed = false;
 	bool gl_ready = false;
+	int gl_init_step = 0;
 	Thread::ID gl_thread_id = 0;
 	uint32_t mask_program = 0;
 	uint32_t composite_program = 0;

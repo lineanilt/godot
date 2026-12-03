@@ -227,6 +227,90 @@
 #ifndef GL_READ_ONLY
 #define GL_READ_ONLY 0x88B8
 #endif
+#ifndef GL_DRAW_FRAMEBUFFER_BINDING
+#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
+#endif
+#ifndef GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE
+#define GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE 0x8CD0
+#endif
+#ifndef GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME
+#define GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME 0x8CD1
+#endif
+#ifndef GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL
+#define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL 0x8CD2
+#endif
+#ifndef GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE
+#define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE 0x8CD3
+#endif
+#ifndef GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER
+#define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER 0x8CD4
+#endif
+#ifndef GL_DRAW_BUFFER0
+#define GL_DRAW_BUFFER0 0x8825
+#endif
+#ifndef GL_VERTEX_ARRAY_BINDING
+#define GL_VERTEX_ARRAY_BINDING 0x85B5
+#endif
+#ifndef GL_ELEMENT_ARRAY_BUFFER_BINDING
+#define GL_ELEMENT_ARRAY_BUFFER_BINDING 0x8895
+#endif
+#ifndef GL_VERTEX_ATTRIB_ARRAY_INTEGER
+#define GL_VERTEX_ATTRIB_ARRAY_INTEGER 0x88FD
+#endif
+#ifndef GL_VERTEX_ATTRIB_ARRAY_DIVISOR
+#define GL_VERTEX_ATTRIB_ARRAY_DIVISOR 0x88FE
+#endif
+#ifndef GL_CULL_FACE_MODE
+#define GL_CULL_FACE_MODE 0x0B45
+#endif
+#ifndef GL_FRONT_FACE
+#define GL_FRONT_FACE 0x0B46
+#endif
+#ifndef GL_DEPTH_FUNC
+#define GL_DEPTH_FUNC 0x0B74
+#endif
+#ifndef GL_BLEND_SRC_RGB
+#define GL_BLEND_SRC_RGB 0x80C9
+#endif
+#ifndef GL_BLEND_DST_RGB
+#define GL_BLEND_DST_RGB 0x80C8
+#endif
+#ifndef GL_BLEND_SRC_ALPHA
+#define GL_BLEND_SRC_ALPHA 0x80CB
+#endif
+#ifndef GL_BLEND_DST_ALPHA
+#define GL_BLEND_DST_ALPHA 0x80CA
+#endif
+#ifndef GL_BLEND_EQUATION_RGB
+#define GL_BLEND_EQUATION_RGB 0x8009
+#endif
+#ifndef GL_BLEND_EQUATION_ALPHA
+#define GL_BLEND_EQUATION_ALPHA 0x883D
+#endif
+#ifndef GL_PATCH_VERTICES
+#define GL_PATCH_VERTICES 0x8E72
+#endif
+#ifndef GL_PATCHES
+#define GL_PATCHES 0x000E
+#endif
+#ifndef GL_CURRENT_VERTEX_ATTRIB
+#define GL_CURRENT_VERTEX_ATTRIB 0x8626
+#endif
+#ifndef GL_TRANSFORM_FEEDBACK
+#define GL_TRANSFORM_FEEDBACK 0x8E22
+#endif
+#ifndef GL_TRANSFORM_FEEDBACK_BUFFER
+#define GL_TRANSFORM_FEEDBACK_BUFFER 0x8C8E
+#endif
+#ifndef GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN
+#define GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN 0x8C88
+#endif
+#ifndef GL_QUERY_RESULT
+#define GL_QUERY_RESULT 0x8866
+#endif
+#ifndef GL_RASTERIZER_DISCARD
+#define GL_RASTERIZER_DISCARD 0x8C89
+#endif
 #ifndef GL_READ_WRITE
 #define GL_READ_WRITE 0x88BA
 #endif
@@ -784,6 +868,310 @@ struct RawImageConvertCache {
 
 static RawImageConvertCache s_raw_image_convert_cache;
 
+struct RawGL43GraphicsBridge {
+	struct AttribSnap {
+		GLint enabled = 0;
+		GLint vbo = 0;
+		GLint size = 4;
+		GLint type = GL_FLOAT;
+		GLint normalized = 0;
+		GLint is_int = 0;
+		GLint stride = 0;
+		GLint divisor = 0;
+		void *ptr = nullptr;
+		GLfloat current_val[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+	};
+	struct FBOAttachSnap {
+		GLint type = GL_NONE;
+		GLint name = 0;
+		GLint level = 0;
+		GLint layer = 0;
+		GLint face = 0;
+	};
+
+	GLuint fbo = 0;
+	GLuint vao = 0;
+
+	GLint src_fbo = 0;
+	GLint src_vao = 0;
+	GLint ibo = 0;
+	GLint viewport[4] = { 0, 0, 0, 0 };
+	GLboolean scissor_test = GL_FALSE;
+	GLint scissor_box[4] = { 0, 0, 0, 0 };
+	GLboolean depth_test = GL_FALSE;
+	GLboolean depth_mask = GL_TRUE;
+	GLint depth_func = GL_LESS;
+	GLboolean cull_face = GL_FALSE;
+	GLint cull_mode = GL_BACK;
+	GLint front_face = GL_CCW;
+	GLboolean blend = GL_FALSE;
+	GLint blend_src_rgb = GL_ONE, blend_dst_rgb = GL_ZERO;
+	GLint blend_src_a = GL_ONE, blend_dst_a = GL_ZERO;
+	GLint blend_eq_rgb = GL_FUNC_ADD, blend_eq_a = GL_FUNC_ADD;
+	GLboolean color_mask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+
+	FBOAttachSnap color_attach[7];
+	FBOAttachSnap depth_attach;
+	GLenum draw_buffers[7] = {};
+	int num_draw_buffers = 0;
+	AttribSnap attribs[16];
+
+	void capture_main_context() {
+		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &src_fbo);
+		glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &src_vao);
+		glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &ibo);
+		glGetIntegerv(GL_VIEWPORT, viewport);
+		scissor_test = glIsEnabled(GL_SCISSOR_TEST);
+		if (scissor_test) glGetIntegerv(GL_SCISSOR_BOX, scissor_box);
+		depth_test = glIsEnabled(GL_DEPTH_TEST);
+		glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+		glGetIntegerv(GL_DEPTH_FUNC, &depth_func);
+		cull_face = glIsEnabled(GL_CULL_FACE);
+		glGetIntegerv(GL_CULL_FACE_MODE, &cull_mode);
+		glGetIntegerv(GL_FRONT_FACE, &front_face);
+		blend = glIsEnabled(GL_BLEND);
+		glGetIntegerv(GL_BLEND_SRC_RGB, &blend_src_rgb);
+		glGetIntegerv(GL_BLEND_DST_RGB, &blend_dst_rgb);
+		glGetIntegerv(GL_BLEND_SRC_ALPHA, &blend_src_a);
+		glGetIntegerv(GL_BLEND_DST_ALPHA, &blend_dst_a);
+		glGetIntegerv(GL_BLEND_EQUATION_RGB, &blend_eq_rgb);
+		glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &blend_eq_a);
+		glGetBooleanv(GL_COLOR_WRITEMASK, color_mask);
+
+		auto snap_attach = [](GLenum p_att, FBOAttachSnap &r_out) {
+			r_out = FBOAttachSnap();
+			glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, p_att, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &r_out.type);
+			if (r_out.type != GL_NONE) {
+				glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, p_att, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &r_out.name);
+				if (r_out.type == GL_TEXTURE) {
+					glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, p_att, GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, &r_out.level);
+					glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, p_att, GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE, &r_out.face);
+					glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, p_att, GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER, &r_out.layer);
+				}
+			}
+		};
+
+		num_draw_buffers = 0;
+		for (int i = 0; i < 7; i++) {
+			snap_attach(GL_COLOR_ATTACHMENT0 + i, color_attach[i]);
+			GLint db = GL_NONE;
+			glGetIntegerv(GL_DRAW_BUFFER0 + i, &db);
+			draw_buffers[i] = (GLenum)db;
+			if (db != GL_NONE) {
+				num_draw_buffers = i + 1;
+			}
+		}
+		snap_attach(GL_DEPTH_ATTACHMENT, depth_attach);
+
+		for (int i = 0; i < 16; i++) {
+			AttribSnap &a = attribs[i];
+			glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &a.enabled);
+			if (a.enabled) {
+				glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &a.vbo);
+				glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &a.size);
+				glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &a.type);
+				glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &a.normalized);
+				glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_INTEGER, &a.is_int);
+				glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &a.stride);
+				glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_DIVISOR, &a.divisor);
+				glGetVertexAttribPointerv(i, GL_VERTEX_ATTRIB_ARRAY_POINTER, &a.ptr);
+			} else {
+				glGetVertexAttribfv(i, GL_CURRENT_VERTEX_ATTRIB, a.current_val);
+			}
+		}
+	}
+
+	bool apply_on_gl43(bool p_bind_vao = true) {
+		if (src_fbo == 0) {
+			return false;
+		}
+		if (fbo == 0) glGenFramebuffers(1, &fbo);
+		if (vao == 0) glGenVertexArrays(1, &vao);
+
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		auto bind_attach = [](GLenum p_att, const FBOAttachSnap &s) {
+			if (s.type == GL_RENDERBUFFER && s.name != 0) {
+				glFramebufferRenderbuffer(GL_FRAMEBUFFER, p_att, GL_RENDERBUFFER, (GLuint)s.name);
+			} else if (s.type == GL_TEXTURE && s.name != 0) {
+				if (s.layer > 0) {
+					glFramebufferTextureLayer(GL_FRAMEBUFFER, p_att, (GLuint)s.name, s.level, s.layer);
+				} else {
+					GLenum target = (s.face != 0) ? (GLenum)s.face : GL_TEXTURE_2D;
+					glFramebufferTexture2D(GL_FRAMEBUFFER, p_att, target, (GLuint)s.name, s.level);
+				}
+			} else {
+				glFramebufferRenderbuffer(GL_FRAMEBUFFER, p_att, GL_RENDERBUFFER, 0);
+			}
+		};
+
+		for (int i = 0; i < 7; i++) {
+			bind_attach(GL_COLOR_ATTACHMENT0 + i, color_attach[i]);
+		}
+		bind_attach(GL_DEPTH_ATTACHMENT, depth_attach);
+
+		if (num_draw_buffers > 0) {
+			glDrawBuffers(num_draw_buffers, draw_buffers);
+		} else {
+			glDrawBuffers(0, nullptr);
+		}
+
+		glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		if (scissor_test) {
+			glEnable(GL_SCISSOR_TEST);
+			glScissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
+		} else {
+			glDisable(GL_SCISSOR_TEST);
+		}
+		if (depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+		glDepthMask(depth_mask);
+		glDepthFunc((GLenum)depth_func);
+		if (cull_face) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+		glCullFace((GLenum)cull_mode);
+		glFrontFace((GLenum)front_face);
+		if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+		glBlendFuncSeparate((GLenum)blend_src_rgb, (GLenum)blend_dst_rgb, (GLenum)blend_src_a, (GLenum)blend_dst_a);
+		glBlendEquationSeparate((GLenum)blend_eq_rgb, (GLenum)blend_eq_a);
+		glColorMask(color_mask[0], color_mask[1], color_mask[2], color_mask[3]);
+		glDisable(GL_FRAMEBUFFER_SRGB);
+
+		if (p_bind_vao) {
+			glBindVertexArray(vao);
+			for (int i = 0; i < 16; i++) {
+				const AttribSnap &a = attribs[i];
+				if (a.enabled && a.vbo != 0) {
+					glBindBuffer(GL_ARRAY_BUFFER, (GLuint)a.vbo);
+					glEnableVertexAttribArray((GLuint)i);
+					if (a.is_int) {
+						glVertexAttribIPointer((GLuint)i, a.size, (GLenum)a.type, a.stride, a.ptr);
+					} else {
+						glVertexAttribPointer((GLuint)i, a.size, (GLenum)a.type, (GLboolean)a.normalized, a.stride, a.ptr);
+					}
+					glVertexAttribDivisor((GLuint)i, (GLuint)a.divisor);
+				} else {
+					glDisableVertexAttribArray((GLuint)i);
+					glVertexAttrib4fv((GLuint)i, a.current_val);
+				}
+			}
+			glBindBuffer(GL_ARRAY_BUFFER, 0);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)ibo);
+		}
+		return true;
+	}
+
+	void cleanup() {
+		if (fbo) { glDeleteFramebuffers(1, &fbo); fbo = 0; }
+		if (vao) { glDeleteVertexArrays(1, &vao); vao = 0; }
+	}
+};
+
+static RawGL43GraphicsBridge s_raw_gl43_bridge;
+
+struct TessFeedbackKey {
+	uintptr_t inst = 0;
+	uintptr_t geom = 0;
+	bool operator<(const TessFeedbackKey &p_o) const {
+		if (inst != p_o.inst) return inst < p_o.inst;
+		return geom < p_o.geom;
+	}
+};
+
+struct TessFeedbackRecord {
+	GLuint tf_id = 0;
+	GLuint tf_vbo = 0;
+	GLuint gl43_vao = 0;
+	GLuint main_vao = 0;
+	GLuint query_id = 0;
+	uint32_t vbo_bytes = 0;
+	uintptr_t source_material = 0;
+	uint32_t source_version = 0;
+	uint64_t last_frame = 0;
+	GLenum tf_prim = GL_TRIANGLES;
+	uint32_t stride = 0;
+	Vector<RasterizerStorageGLES3::Shader::RawTFAttr> attribs;
+	bool has_captured = false;
+	bool query_pending = false;
+	bool main_vao_dirty = true;
+	bool gl43_vao_dirty = true;
+	GLsizei captured_vertices = 0;
+
+	static int verts_per_prim(GLenum p_prim) {
+		if (p_prim == GL_POINTS) return 1;
+		if (p_prim == GL_LINES) return 2;
+		return 3;
+	}
+
+	void configure_vao_attributes() const {
+		for (int i = 0; i < 6; i++) {
+			glDisableVertexAttribArray((GLuint)i);
+		}
+		glVertexAttrib4f(VS::ARRAY_NORMAL, 0.0f, 1.0f, 0.0f, 0.0f);
+		glVertexAttrib4f(VS::ARRAY_TANGENT, 1.0f, 0.0f, 0.0f, 1.0f);
+		glVertexAttrib4f(VS::ARRAY_COLOR, 1.0f, 1.0f, 1.0f, 1.0f);
+		glVertexAttrib4f(VS::ARRAY_TEX_UV, 0.0f, 0.0f, 0.0f, 1.0f);
+		glVertexAttrib4f(VS::ARRAY_TEX_UV2, 0.0f, 0.0f, 0.0f, 1.0f);
+
+		glBindBuffer(GL_ARRAY_BUFFER, tf_vbo);
+		for (int i = 0; i < attribs.size(); i++) {
+			const RasterizerStorageGLES3::Shader::RawTFAttr &a = attribs[i];
+			glEnableVertexAttribArray(a.attrib_index);
+			glVertexAttribPointer(a.attrib_index, a.components, GL_FLOAT, GL_FALSE, (GLsizei)stride, CAST_INT_TO_UCHAR_PTR(a.offset));
+		}
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	}
+
+	void bind_gl43_vao() {
+		if (gl43_vao == 0) {
+			glGenVertexArrays(1, &gl43_vao);
+			gl43_vao_dirty = true;
+		}
+		glBindVertexArray(gl43_vao);
+		if (gl43_vao_dirty) {
+			configure_vao_attributes();
+			gl43_vao_dirty = false;
+		}
+	}
+
+	void bind_main_vao() {
+		if (main_vao == 0) {
+			glGenVertexArrays(1, &main_vao);
+			main_vao_dirty = true;
+		}
+		glBindVertexArray(main_vao);
+		if (main_vao_dirty) {
+			configure_vao_attributes();
+			main_vao_dirty = false;
+		}
+	}
+
+	GLsizei resolve_vertex_count() {
+		if (query_pending && query_id != 0) {
+			SharedGL43Context::ScopedScope gl43;
+			if (gl43.is_active()) {
+				GLuint prims = 0;
+				glGetQueryObjectuiv(query_id, GL_QUERY_RESULT, &prims);
+				captured_vertices = (GLsizei)prims * verts_per_prim(tf_prim);
+			}
+			query_pending = false;
+		}
+		return captured_vertices;
+	}
+};
+
+static Map<TessFeedbackKey, TessFeedbackRecord> s_tess_feedback_cache;
+
+static TessFeedbackRecord *_find_active_tess_feedback(const RasterizerScene::InstanceBase *p_inst, const RasterizerStorageGLES3::Geometry *p_geom, uintptr_t p_mat, uint64_t p_frame) {
+	TessFeedbackKey key;
+	key.inst = (uintptr_t)p_inst;
+	key.geom = (uintptr_t)p_geom;
+	Map<TessFeedbackKey, TessFeedbackRecord>::Element *E = s_tess_feedback_cache.find(key);
+	if (!E) return nullptr;
+	TessFeedbackRecord &rec = E->get();
+	if (!rec.has_captured || rec.source_material == p_mat || rec.tf_vbo == 0 || rec.last_frame + 1 < p_frame) {
+		return nullptr;
+	}
+	return &rec;
+}
+
 extern std::atomic<int> vs_force_sync_shader_compile;
 
 namespace {
@@ -846,6 +1234,41 @@ void RasterizerSceneGLES3::store_camera(const CameraMatrix &p_mtx, float *p_arra
 	}
 }
 
+void RasterizerSceneGLES3::_configure_shadow_depth_texture(GLuint p_depth_tex, GLenum p_compare_func) {
+	if (!p_depth_tex) {
+		return;
+	}
+	glBindTexture(GL_TEXTURE_2D, p_depth_tex);
+	if (shadow_filter_mode == SHADOW_FILTER_PCSS) {
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+	} else {
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, p_compare_func);
+	}
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+void RasterizerSceneGLES3::_update_shadow_map_filter_modes() {
+	WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+	if (directional_shadow.depth) {
+		_configure_shadow_depth_texture(directional_shadow.depth, GL_LESS);
+	}
+	List<RID> atlases;
+	shadow_atlas_owner.get_owned_list(&atlases);
+	for (List<RID>::Element *E = atlases.front(); E; E = E->next()) {
+		ShadowAtlas *sa = shadow_atlas_owner.getornull(E->get());
+		if (sa && sa->depth) {
+			_configure_shadow_depth_texture(sa->depth, GL_LESS);
+		}
+	}
+	glBindTexture(GL_TEXTURE_2D, 0);
+}
+
 void RasterizerSceneGLES3::directional_shadow_create() {
 	if (directional_shadow.fbo) {
 		// Erase existing directional shadow texture to recreate it.
@@ -865,10 +1288,7 @@ void RasterizerSceneGLES3::directional_shadow_create() {
 	glGenTextures(1, &directional_shadow.depth);
 	glBindTexture(GL_TEXTURE_2D, directional_shadow.depth);
 	glTexImage2D(GL_TEXTURE_2D, 0, directional_shadow.use_16_bits ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24, directional_shadow.size, directional_shadow.size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	_configure_shadow_depth_texture(directional_shadow.depth, GL_LESS);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, directional_shadow.depth, 0);
 	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -943,10 +1363,7 @@ void RasterizerSceneGLES3::shadow_atlas_set_size(RID p_atlas, int p_size, bool p
 		glTexImage2D(GL_TEXTURE_2D, 0, shadow_atlas->use_16_bits ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24, shadow_atlas->size, shadow_atlas->size, 0,
 				GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
 
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		_configure_shadow_depth_texture(shadow_atlas->depth, GL_LESS);
 
 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
 				GL_TEXTURE_2D, shadow_atlas->depth, 0);
@@ -1550,10 +1967,14 @@ bool RasterizerSceneGLES3::reflection_probe_instance_postprocess_step(RID p_inst
 
 /* ENVIRONMENT API */
 
+extern bool godot_env_get_glow_streaks(uint32_t p_env_id, bool &r_enabled, int &r_mode, float &r_intensity, float &r_length, float &r_angle, float &r_chromatic, float &r_threshold, Color &r_color);
+extern bool godot_env_get_lens_flare(uint32_t p_env_id, bool &r_enabled, float &r_intensity, float &r_threshold, int &r_ghosts, float &r_dispersal, float &r_halo_width, float &r_halo_intensity, float &r_chromatic, Color &r_color);
+
 RID RasterizerSceneGLES3::environment_create() {
 	Environment *env = memnew(Environment);
-
-	return environment_owner.make_rid(env);
+	RID rid = environment_owner.make_rid(env);
+	env->self_id = rid.get_id();
+	return rid;
 }
 
 void RasterizerSceneGLES3::environment_set_background(RID p_env, VS::EnvironmentBG p_bg) {
@@ -2749,6 +3170,8 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 
 	uint32_t prev_shading = 0xFFFFFFFF;
 	state.scene_shader.set_conditional(SceneShaderGLES3::SHADELESS, true); //by default unshaded (easier to set)
+	state.scene_shader.set_conditional(SceneShaderGLES3::SHADOW_MODE_PCF_LOW, false);
+	state.scene_shader.set_conditional(SceneShaderGLES3::SHADOW_MODE_PCF_HIGH, false);
 
 	RasterizerStorageGLES3::Skeleton *prev_skeleton = nullptr;
 	state.scene_shader.set_conditional(SceneShaderGLES3::USE_SKELETON, false);
@@ -3961,6 +4384,488 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 
 			_set_cull(e->sort_key & RenderList::SORT_KEY_MIRROR_FLAG, e->sort_key & RenderList::SORT_KEY_CULL_DISABLED_FLAG, p_reverse_cull);
 
+			if (rshader->raw_is_gl43) {
+				// Pre-resolve & convert any image* uniforms on main GL 3.3 context before switching to GL 4.3
+				struct ResolvedGfxImg {
+					GLuint tex = 0;
+					GLenum target = GL_TEXTURE_2D;
+					GLenum img_fmt = GL_RGBA8;
+				};
+				Vector<ResolvedGfxImg> resolved_imgs;
+				resolved_imgs.resize(rshader->raw_image_count);
+				const RasterizerStorageGLES3::Shader::RawUniform *ru_ptr_43 = rshader->raw_uniforms.ptr();
+				int ru_count_43 = rshader->raw_uniforms.size();
+				for (int ui = 0; ui < ru_count_43; ui++) {
+					const RasterizerStorageGLES3::Shader::RawUniform &ru = ru_ptr_43[ui];
+					if (ru.img_unit < 0) continue;
+					for (int k = 0; k < ru.array_size; k++) {
+						int unit = ru.img_unit + k;
+						GLuint tex = 0;
+						GLenum target = GL_TEXTURE_2D, int_fmt = 0;
+						bool compressed = false, dynamic = false;
+						uint32_t rid_id = 0, version = 0;
+						int tw = 0, th = 0, td = 1;
+						resolve_raw_tex_ex(ru.tex_slot + k, GL_TEXTURE_2D, tex, target, int_fmt, compressed, rid_id, version, tw, th, td, dynamic);
+#ifdef GLES_OVER_GL
+						if (tex != 0 && int_fmt == 0) {
+							GLint queried = 0;
+							WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+							glBindTexture(target, tex);
+							glGetTexLevelParameteriv(target, 0, GL_TEXTURE_INTERNAL_FORMAT, &queried);
+							glBindTexture(target, 0);
+							int_fmt = (GLenum)queried;
+						}
+#endif
+						GLenum img_fmt = int_fmt ? _sanitize_raw_image_format(int_fmt, compressed) : GL_RGBA8;
+						if (tex != 0 && img_fmt == 0 && target == GL_TEXTURE_2D && tw > 0 && th > 0) {
+							GLenum conv_fmt = GL_RGBA8;
+							GLuint conv_tex = s_raw_image_convert_cache.get_converted_rgba(rid_id, tex, int_fmt, tw, th, version, dynamic, storage->frame.count, conv_fmt);
+							if (conv_tex != 0) {
+								tex = conv_tex;
+								img_fmt = conv_fmt;
+							}
+						}
+						if (unit < resolved_imgs.size()) {
+							resolved_imgs.write[unit] = { tex, target, img_fmt };
+						}
+					}
+				}
+
+				const bool capture_tf = !rshader->raw_tf_attribs.empty() && rshader->raw_tf_stride > 0;
+				TessFeedbackRecord *consume_tf = capture_tf ? nullptr : _find_active_tess_feedback(e->instance, e->geometry, (uintptr_t)material, storage->frame.count);
+
+				TessFeedbackRecord *capture_rec = nullptr;
+				uint32_t needed_tf_bytes = 0;
+				if (capture_tf) {
+					TessFeedbackKey key;
+					key.inst = (uintptr_t)e->instance;
+					key.geom = (uintptr_t)e->geometry;
+					capture_rec = &s_tess_feedback_cache[key];
+					uint32_t prim_verts = 1;
+					if (e->geometry->type == RasterizerStorageGLES3::Geometry::GEOMETRY_SURFACE) {
+						const RasterizerStorageGLES3::Surface *cs = static_cast<const RasterizerStorageGLES3::Surface *>(e->geometry);
+						prim_verts = (uint32_t)MAX(1, cs->index_array_len > 0 ? cs->index_array_len : cs->array_len);
+					}
+					uint32_t instances = 1;
+					if (e->instance->base_type == VS::INSTANCE_MULTIMESH) {
+						const RasterizerStorageGLES3::MultiMesh *mm = static_cast<const RasterizerStorageGLES3::MultiMesh *>(e->owner);
+						int amt = MIN(mm->size, mm->visible_instances);
+						instances = (uint32_t)MAX(1, amt == -1 ? mm->size : amt);
+					} else if (e->instance->base_type == VS::INSTANCE_PARTICLES) {
+						const RasterizerStorageGLES3::Particles *pt = static_cast<const RasterizerStorageGLES3::Particles *>(e->owner);
+						instances = (uint32_t)MAX(1, pt->amount);
+					}
+					uint64_t est = (uint64_t)(prim_verts / MAX(1, rshader->raw_patch_vertices)) * instances * 256ULL * 3ULL * (uint64_t)rshader->raw_tf_stride;
+					uint64_t cap = (uint64_t)rshader->raw_tf_max_mb * 1024ULL * 1024ULL;
+					needed_tf_bytes = (uint32_t)CLAMP(est, 262144ULL, cap);
+				}
+
+				s_raw_gl43_bridge.capture_main_context();
+				{
+					SharedGL43Context::ScopedScope gl43;
+					if (gl43.is_active() && s_raw_gl43_bridge.apply_on_gl43(consume_tf == nullptr)) {
+						glUseProgram(rshader->raw_program);
+						const RasterizerStorageGLES3::Shader::RawBuiltins &rb = rshader->raw_builtins;
+
+						if (rb.projection_matrix >= 0) upload_cm(rb.projection_matrix, p_projection);
+						if (rb.inv_projection_matrix >= 0) upload_cm(rb.inv_projection_matrix, p_projection.inverse());
+						if (rb.view_matrix >= 0) upload_xf(rb.view_matrix, view_xf);
+						if (rb.camera_matrix >= 0) upload_xf(rb.camera_matrix, p_view_transform);
+						if (rb.view_projection_matrix >= 0) upload_cm(rb.view_projection_matrix, p_projection * CameraMatrix(view_xf));
+						if (rb.inv_view_projection_matrix >= 0) upload_cm(rb.inv_view_projection_matrix, (p_projection * CameraMatrix(view_xf)).inverse());
+						if (rb.model_matrix >= 0) upload_xf(rb.model_matrix, model_xf);
+						if (rb.inv_model_matrix >= 0) upload_xf(rb.inv_model_matrix, model_xf.affine_inverse());
+						if (rb.modelview_matrix >= 0 || rb.inv_modelview_matrix >= 0 || rb.view_normal_matrix >= 0) {
+							Transform mv_xf = view_xf * model_xf;
+							if (rb.modelview_matrix >= 0) upload_xf(rb.modelview_matrix, mv_xf);
+							if (rb.inv_modelview_matrix >= 0) upload_xf(rb.inv_modelview_matrix, mv_xf.affine_inverse());
+							if (rb.view_normal_matrix >= 0) upload_mat3(rb.view_normal_matrix, mv_xf.basis.inverse().transposed());
+						}
+						if (rb.mvp_matrix >= 0) upload_cm(rb.mvp_matrix, p_projection * CameraMatrix(view_xf * model_xf));
+						if (rb.normal_matrix >= 0) upload_mat3(rb.normal_matrix, model_xf.basis.inverse().transposed());
+
+						if (rb.camera_position >= 0) glUniform3f(rb.camera_position, (float)p_view_transform.origin.x, (float)p_view_transform.origin.y, (float)p_view_transform.origin.z);
+						if (rb.camera_direction >= 0) {
+							Vector3 fwd = -p_view_transform.basis.get_axis(2).normalized();
+							glUniform3f(rb.camera_direction, (float)fwd.x, (float)fwd.y, (float)fwd.z);
+						}
+						if (rb.camera_up >= 0) {
+							Vector3 up = p_view_transform.basis.get_axis(1).normalized();
+							glUniform3f(rb.camera_up, (float)up.x, (float)up.y, (float)up.z);
+						}
+						if (rb.camera_right >= 0) {
+							Vector3 right = p_view_transform.basis.get_axis(0).normalized();
+							glUniform3f(rb.camera_right, (float)right.x, (float)right.y, (float)right.z);
+						}
+						if (rb.object_position >= 0) glUniform3f(rb.object_position, (float)model_xf.origin.x, (float)model_xf.origin.y, (float)model_xf.origin.z);
+						if (rb.object_scale >= 0) {
+							Vector3 sc = model_xf.basis.get_scale();
+							glUniform3f(rb.object_scale, (float)sc.x, (float)sc.y, (float)sc.z);
+						}
+						if (rb.z_near >= 0) glUniform1f(rb.z_near, p_projection.get_z_near());
+						if (rb.z_far >= 0) glUniform1f(rb.z_far, p_projection.get_z_far());
+						if (rb.fov >= 0) glUniform1f(rb.fov, p_projection.get_fov());
+						if (rb.aspect >= 0) glUniform1f(rb.aspect, p_projection.get_aspect());
+						if (rb.is_orthogonal >= 0) glUniform1i(rb.is_orthogonal, p_projection.is_orthogonal() ? 1 : 0);
+
+						if (rb.time >= 0) glUniform1f(rb.time, storage->frame.time[0]);
+						if (rb.time_sin >= 0) glUniform1f(rb.time_sin, Math::sin(storage->frame.time[0]));
+						if (rb.time_cos >= 0) glUniform1f(rb.time_cos, Math::cos(storage->frame.time[0]));
+						if (rb.delta_time >= 0) glUniform1f(rb.delta_time, s_raw_delta_time);
+						if (rb.frame_count >= 0) {
+							if (rb.frame_count_is_uint) glUniform1ui(rb.frame_count, (GLuint)(storage->frame.count & 0xFFFFFFFFULL));
+							else glUniform1i(rb.frame_count, (GLint)(storage->frame.count & 0x7FFFFFFFULL));
+						}
+						if (rb.layer_mask >= 0) {
+							if (rb.layer_mask_is_uint) glUniform1ui(rb.layer_mask, (GLuint)e->instance->layer_mask);
+							else glUniform1i(rb.layer_mask, (GLint)e->instance->layer_mask);
+						}
+						if (rb.is_alpha_pass >= 0) glUniform1i(rb.is_alpha_pass, p_alpha_pass ? 1 : 0);
+						if (rb.is_reverse_cull >= 0) glUniform1i(rb.is_reverse_cull, p_reverse_cull ? 1 : 0);
+						if (rb.is_mirror >= 0) glUniform1i(rb.is_mirror, (e->sort_key & RenderList::SORT_KEY_MIRROR_FLAG) ? 1 : 0);
+
+						GLint max_tex_units = 16, max_img_units = 8;
+						glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &max_tex_units);
+						glGetIntegerv(GL_MAX_IMAGE_UNITS, &max_img_units);
+
+						if (storage->frame.current_rt) {
+							RasterizerStorageGLES3::RenderTarget *rt = storage->frame.current_rt;
+							if (rb.viewport_size >= 0) glUniform2f(rb.viewport_size, (float)rt->width, (float)rt->height);
+							if (rb.screen_pixel_size >= 0) glUniform2f(rb.screen_pixel_size, 1.0f / MAX(1.0f, (float)rt->width), 1.0f / MAX(1.0f, (float)rt->height));
+							if (rb.is_hdr >= 0) glUniform1i(rb.is_hdr, rt->flags[RasterizerStorage::RENDER_TARGET_HDR] ? 1 : 0);
+							if (rb.output_is_srgb >= 0) glUniform1i(rb.output_is_srgb, !rt->flags[RasterizerStorage::RENDER_TARGET_KEEP_3D_LINEAR] ? 1 : 0);
+
+							int builtin_tex_unit = rshader->raw_sampler_count;
+							auto bind_gl43_builtin_id = [&](GLint p_loc, GLuint p_tex_id) {
+								if (p_loc >= 0 && builtin_tex_unit < max_tex_units) {
+									glActiveTexture(GL_TEXTURE0 + builtin_tex_unit);
+									glBindTexture(GL_TEXTURE_2D, p_tex_id ? p_tex_id : storage->resources.white_tex);
+									glUniform1i(p_loc, builtin_tex_unit++);
+								}
+							};
+							auto bind_gl43_builtin_rid = [&](GLint p_loc, RID p_rid) {
+								if (p_loc >= 0) {
+									GLuint tid = 0;
+									if (p_rid.is_valid()) {
+										RasterizerStorageGLES3::Texture *bt = storage->texture_owner.getornull(p_rid);
+										if (bt) bt = bt->get_ptr();
+										if (bt) tid = bt->tex_id;
+									}
+									bind_gl43_builtin_id(p_loc, tid);
+								}
+							};
+							GLuint scr_tex = (rt->effects.mip_maps[0].sizes.size() > 0) ? rt->effects.mip_maps[0].color : 0;
+							bind_gl43_builtin_id(rb.screen_texture, scr_tex);
+							bind_gl43_builtin_id(rb.depth_texture, rt->depth);
+							bind_gl43_builtin_rid(rb.diffuse_texture, rt->buffers.diffuse_texture);
+							bind_gl43_builtin_rid(rb.specular_texture, rt->buffers.specular_texture);
+							bind_gl43_builtin_rid(rb.normal_texture, rt->buffers.normal_texture);
+							bind_gl43_builtin_rid(rb.sss_texture, rt->buffers.sss_texture);
+							bind_gl43_builtin_rid(rb.custom_texture, rt->buffers.custom_texture);
+							bind_gl43_builtin_rid(rb.sln_texture, rt->buffers.sln_texture);
+						}
+
+						for (int ui = 0; ui < ru_count_43; ui++) {
+							const RasterizerStorageGLES3::Shader::RawUniform &ru = ru_ptr_43[ui];
+							if (ru.img_unit >= 0) {
+								if (ru.is_array) {
+									Vector<GLint> units;
+									units.resize(ru.array_size);
+									GLint *uptr = units.ptrw();
+									for (int k = 0; k < ru.array_size; k++) {
+										int unit = ru.img_unit + k;
+										uptr[k] = unit;
+										if (unit < max_img_units && unit < resolved_imgs.size()) {
+											const ResolvedGfxImg &ri = resolved_imgs[unit];
+											if (ri.tex != 0 && ri.img_fmt != 0) {
+												bool layered = (ri.target == GL_TEXTURE_3D || ri.target == GL_TEXTURE_2D_ARRAY || ri.target == GL_TEXTURE_CUBE_MAP || ri.target == GL_TEXTURE_CUBE_MAP_ARRAY);
+												SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)unit, ri.tex, 0, layered, 0, GL_READ_WRITE, ri.img_fmt);
+											} else {
+												SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)unit, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+											}
+										}
+									}
+									glUniform1iv(ru.location, ru.array_size, uptr);
+								} else {
+									int unit = ru.img_unit;
+									if (unit < max_img_units && unit < resolved_imgs.size()) {
+										const ResolvedGfxImg &ri = resolved_imgs[unit];
+										if (ri.tex != 0 && ri.img_fmt != 0) {
+											bool layered = (ri.target == GL_TEXTURE_3D || ri.target == GL_TEXTURE_2D_ARRAY || ri.target == GL_TEXTURE_CUBE_MAP || ri.target == GL_TEXTURE_CUBE_MAP_ARRAY);
+											SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)unit, ri.tex, 0, layered, 0, GL_READ_WRITE, ri.img_fmt);
+										} else {
+											SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)unit, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+										}
+									}
+									glUniform1i(ru.location, unit);
+								}
+								continue;
+							}
+
+							if (ru.tex_unit >= 0) {
+								GLenum default_target = GL_TEXTURE_2D;
+								switch (ru.gl_type) {
+									case GL_SAMPLER_3D: case GL_INT_SAMPLER_3D: case GL_UNSIGNED_INT_SAMPLER_3D: default_target = GL_TEXTURE_3D; break;
+									case GL_SAMPLER_CUBE: case GL_SAMPLER_CUBE_SHADOW: case GL_INT_SAMPLER_CUBE: case GL_UNSIGNED_INT_SAMPLER_CUBE: default_target = GL_TEXTURE_CUBE_MAP; break;
+									case GL_SAMPLER_2D_ARRAY: case GL_SAMPLER_2D_ARRAY_SHADOW: case GL_INT_SAMPLER_2D_ARRAY: case GL_UNSIGNED_INT_SAMPLER_2D_ARRAY:
+									case GL_SAMPLER_2D_MULTISAMPLE_ARRAY: case GL_INT_SAMPLER_2D_MULTISAMPLE_ARRAY: case GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE_ARRAY: default_target = GL_TEXTURE_2D_ARRAY; break;
+									case GL_SAMPLER_CUBE_MAP_ARRAY: case GL_SAMPLER_CUBE_MAP_ARRAY_SHADOW: case GL_INT_SAMPLER_CUBE_MAP_ARRAY: case GL_UNSIGNED_INT_SAMPLER_CUBE_MAP_ARRAY: default_target = GL_TEXTURE_CUBE_MAP_ARRAY; break;
+									case GL_SAMPLER_1D: case GL_SAMPLER_1D_SHADOW: case GL_INT_SAMPLER_1D: case GL_UNSIGNED_INT_SAMPLER_1D: default_target = GL_TEXTURE_1D; break;
+									case GL_SAMPLER_1D_ARRAY: case GL_SAMPLER_1D_ARRAY_SHADOW: case GL_INT_SAMPLER_1D_ARRAY: case GL_UNSIGNED_INT_SAMPLER_1D_ARRAY: default_target = GL_TEXTURE_1D_ARRAY; break;
+									case GL_SAMPLER_2D_RECT: case GL_SAMPLER_2D_RECT_SHADOW: default_target = GL_TEXTURE_RECTANGLE; break;
+									case GL_SAMPLER_2D_MULTISAMPLE: case GL_INT_SAMPLER_2D_MULTISAMPLE: case GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE: default_target = GL_TEXTURE_2D_MULTISAMPLE; break;
+									default: default_target = GL_TEXTURE_2D; break;
+								}
+								if (ru.is_array) {
+									Vector<GLint> units;
+									units.resize(ru.array_size);
+									GLint *uptr = units.ptrw();
+									for (int k = 0; k < ru.array_size; k++) {
+										int unit = ru.tex_unit + k;
+										uptr[k] = unit;
+										if (unit < max_tex_units) {
+											glActiveTexture(GL_TEXTURE0 + unit);
+											GLenum target = default_target, int_fmt = 0;
+											GLuint tex = 0;
+											bool dc = false, dd = false;
+											uint32_t did = 0, dv = 0;
+											int dw = 0, dh = 0, ddep = 1;
+											resolve_raw_tex_ex(ru.tex_slot + k, default_target, tex, target, int_fmt, dc, did, dv, dw, dh, ddep, dd);
+											if (tex == 0 && default_target == GL_TEXTURE_2D) tex = storage->resources.white_tex;
+											glBindTexture(target, tex);
+										}
+									}
+									glUniform1iv(ru.location, ru.array_size, uptr);
+								} else {
+									if (ru.tex_unit < max_tex_units) {
+										glActiveTexture(GL_TEXTURE0 + ru.tex_unit);
+										GLenum target = default_target, int_fmt = 0;
+										GLuint tex = 0;
+										bool dc = false, dd = false;
+										uint32_t did = 0, dv = 0;
+										int dw = 0, dh = 0, ddep = 1;
+										resolve_raw_tex_ex(ru.tex_slot, default_target, tex, target, int_fmt, dc, did, dv, dw, dh, ddep, dd);
+										if (tex == 0 && default_target == GL_TEXTURE_2D) tex = storage->resources.white_tex;
+										glBindTexture(target, tex);
+									}
+									glUniform1i(ru.location, ru.tex_unit);
+								}
+								continue;
+							}
+
+							const Map<StringName, Variant>::Element *V = material->params.find(ru.name);
+							const Variant &val = V ? V->get() : ru.default_value;
+							if (val.get_type() == Variant::NIL) continue;
+							upload_scalar_vec_mat_uniform(ru, val);
+						}
+
+						if (rshader->raw_has_tessellation && consume_tf == nullptr) {
+							SharedGL43Context::get_singleton()->patch_parameter_i(GL_PATCH_VERTICES, rshader->raw_patch_vertices);
+						}
+
+						if (consume_tf != nullptr) {
+							consume_tf->bind_gl43_vao();
+							SharedGL43Context::get_singleton()->draw_transform_feedback(consume_tf->tf_prim, consume_tf->tf_id);
+						} else {
+							if (capture_rec != nullptr) {
+								if (capture_rec->tf_id == 0) {
+									uint32_t id = 0;
+									SharedGL43Context::get_singleton()->gen_transform_feedbacks(1, &id);
+									capture_rec->tf_id = (GLuint)id;
+								}
+								if (capture_rec->query_id == 0) {
+									glGenQueries(1, &capture_rec->query_id);
+								}
+								if (capture_rec->tf_vbo == 0) {
+									glGenBuffers(1, &capture_rec->tf_vbo);
+								}
+								if (capture_rec->vbo_bytes < needed_tf_bytes) {
+									glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, capture_rec->tf_vbo);
+									glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, needed_tf_bytes, nullptr, GL_DYNAMIC_COPY);
+									glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+									capture_rec->vbo_bytes = needed_tf_bytes;
+									capture_rec->gl43_vao_dirty = true;
+									capture_rec->main_vao_dirty = true;
+								}
+								if (capture_rec->source_material != (uintptr_t)material || capture_rec->source_version != rshader->version) {
+									capture_rec->source_material = (uintptr_t)material;
+									capture_rec->source_version = rshader->version;
+									capture_rec->stride = rshader->raw_tf_stride;
+									capture_rec->attribs = rshader->raw_tf_attribs;
+									capture_rec->gl43_vao_dirty = true;
+									capture_rec->main_vao_dirty = true;
+								}
+								capture_rec->tf_prim = rshader->raw_tf_prim;
+								capture_rec->last_frame = storage->frame.count;
+
+								SharedGL43Context::get_singleton()->bind_transform_feedback(GL_TRANSFORM_FEEDBACK, capture_rec->tf_id);
+								glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, capture_rec->tf_vbo);
+								if (rshader->raw_tf_rasterizer_discard) {
+									glEnable(GL_RASTERIZER_DISCARD);
+								}
+								glBeginQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, capture_rec->query_id);
+								glBeginTransformFeedback(capture_rec->tf_prim);
+							}
+
+						auto draw_surface_gl43 = [&](RasterizerStorageGLES3::Surface *s, int p_instances) {
+							bool wf = false;
+#if defined(DEBUG_ENABLED) && defined(GLES_OVER_GL)
+							if (state.debug_draw == VS::VIEWPORT_DEBUG_DRAW_WIREFRAME && s->array_wireframe_id) {
+								if (rshader->raw_has_tessellation) {
+									wf = true;
+									glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s->index_id);
+									glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+								} else {
+									if (p_instances >= 0) {
+										glDrawElementsInstanced(GL_LINES, s->index_wireframe_len, GL_UNSIGNED_INT, nullptr, p_instances);
+										storage->info.render.vertices_count += s->index_array_len * p_instances;
+									} else {
+										glDrawElements(GL_LINES, s->index_wireframe_len, GL_UNSIGNED_INT, nullptr);
+										storage->info.render.vertices_count += s->index_array_len;
+									}
+									return;
+								}
+							}
+#endif
+							GLenum prim = rshader->raw_has_tessellation ? GL_PATCHES : gl_primitive[s->primitive];
+							if (s->index_array_len > 0) {
+								GLenum idx_type = (s->array_len >= (1 << 16)) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+								if (p_instances >= 0) {
+									glDrawElementsInstanced(prim, s->index_array_len, idx_type, nullptr, p_instances);
+									storage->info.render.vertices_count += s->index_array_len * p_instances;
+								} else {
+									glDrawElements(prim, s->index_array_len, idx_type, nullptr);
+									storage->info.render.vertices_count += s->index_array_len;
+								}
+							} else {
+								if (p_instances >= 0) {
+									glDrawArraysInstanced(prim, 0, s->array_len, p_instances);
+									storage->info.render.vertices_count += s->array_len * p_instances;
+								} else {
+									glDrawArrays(prim, 0, s->array_len);
+									storage->info.render.vertices_count += s->array_len;
+								}
+							}
+#if defined(DEBUG_ENABLED) && defined(GLES_OVER_GL)
+							if (wf) {
+								glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+							}
+#endif
+						};
+
+						switch (e->instance->base_type) {
+							case VS::INSTANCE_MESH: {
+								RasterizerStorageGLES3::Surface *s = static_cast<RasterizerStorageGLES3::Surface *>(e->geometry);
+								draw_surface_gl43(s, -1);
+							} break;
+							case VS::INSTANCE_MULTIMESH: {
+								RasterizerStorageGLES3::MultiMesh *multi_mesh = static_cast<RasterizerStorageGLES3::MultiMesh *>(e->owner);
+								RasterizerStorageGLES3::Surface *s = static_cast<RasterizerStorageGLES3::Surface *>(e->geometry);
+								int amount = MIN(multi_mesh->size, multi_mesh->visible_instances);
+								if (amount == -1) {
+									amount = multi_mesh->size;
+								}
+								if (amount > 0) {
+									draw_surface_gl43(s, amount);
+								}
+							} break;
+							case VS::INSTANCE_PARTICLES: {
+								RasterizerStorageGLES3::Particles *particles = static_cast<RasterizerStorageGLES3::Particles *>(e->owner);
+								RasterizerStorageGLES3::Surface *s = static_cast<RasterizerStorageGLES3::Surface *>(e->geometry);
+								int amount = particles->amount;
+								if (particles->draw_order == VS::PARTICLES_DRAW_ORDER_LIFETIME) {
+									int stride = sizeof(float) * 4 * 6;
+									int split = int(Math::ceil(particles->phase * particles->amount));
+									glBindBuffer(GL_ARRAY_BUFFER, particles->particle_buffers[0]);
+									if (amount - split > 0) {
+										glEnableVertexAttribArray(8);
+										glVertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(stride * split + sizeof(float) * 4 * 3));
+										glVertexAttribDivisor(8, 1);
+										glEnableVertexAttribArray(9);
+										glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(stride * split + sizeof(float) * 4 * 4));
+										glVertexAttribDivisor(9, 1);
+										glEnableVertexAttribArray(10);
+										glVertexAttribPointer(10, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(stride * split + sizeof(float) * 4 * 5));
+										glVertexAttribDivisor(10, 1);
+										glEnableVertexAttribArray(11);
+										glVertexAttribPointer(11, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(stride * split + 0));
+										glVertexAttribDivisor(11, 1);
+										glEnableVertexAttribArray(12);
+										glVertexAttribPointer(12, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(stride * split + sizeof(float) * 4 * 2));
+										glVertexAttribDivisor(12, 1);
+										draw_surface_gl43(s, amount - split);
+									}
+									if (split > 0) {
+										glEnableVertexAttribArray(8);
+										glVertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(sizeof(float) * 4 * 3));
+										glVertexAttribDivisor(8, 1);
+										glEnableVertexAttribArray(9);
+										glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(sizeof(float) * 4 * 4));
+										glVertexAttribDivisor(9, 1);
+										glEnableVertexAttribArray(10);
+										glVertexAttribPointer(10, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(sizeof(float) * 4 * 5));
+										glVertexAttribDivisor(10, 1);
+										glEnableVertexAttribArray(11);
+										glVertexAttribPointer(11, 4, GL_FLOAT, GL_FALSE, stride, nullptr);
+										glVertexAttribDivisor(11, 1);
+										glEnableVertexAttribArray(12);
+										glVertexAttribPointer(12, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(sizeof(float) * 4 * 2));
+										glVertexAttribDivisor(12, 1);
+										draw_surface_gl43(s, split);
+									}
+									glBindBuffer(GL_ARRAY_BUFFER, 0);
+								} else if (amount > 0) {
+									draw_surface_gl43(s, amount);
+								}
+							} break;
+							default: {
+							} break;
+						}
+
+							if (capture_rec != nullptr) {
+								glEndTransformFeedback();
+								glEndQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
+								if (rshader->raw_tf_rasterizer_discard) {
+									glDisable(GL_RASTERIZER_DISCARD);
+								}
+								glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+								SharedGL43Context::get_singleton()->bind_transform_feedback(GL_TRANSFORM_FEEDBACK, 0);
+								capture_rec->has_captured = true;
+								capture_rec->query_pending = true;
+							}
+						}
+
+						if (rshader->raw_image_count > 0) {
+							SharedGL43Context::get_singleton()->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+							for (int iu = 0; iu < MIN(rshader->raw_image_count, (int)max_img_units); iu++) {
+								SharedGL43Context::get_singleton()->bind_image_texture((uint32_t)iu, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+							}
+						}
+						glActiveTexture(GL_TEXTURE0);
+						glBindVertexArray(0);
+						glBindFramebuffer(GL_FRAMEBUFFER, 0);
+						glUseProgram(0);
+					}
+				}
+
+				prev_material = nullptr;
+				prev_geometry = nullptr;
+				prev_owner = nullptr;
+				prev_base_type = VS::INSTANCE_MAX;
+				prev_shading = 0xFFFFFFFF;
+				prev_skeleton = nullptr;
+				prev_use_instancing = false;
+				prev_octahedral_compression = false;
+				prev_opaque_prepass = false;
+				first = true;
+				continue;
+			}
+
+			TessFeedbackRecord *consume_tf_33 = _find_active_tess_feedback(e->instance, e->geometry, (uintptr_t)material, storage->frame.count);
+			if (consume_tf_33 != nullptr) {
+				consume_tf_33->bind_main_vao();
+			}
+
 			glUseProgram(rshader->raw_program);
 
 			const RasterizerStorageGLES3::Shader::RawBuiltins &rb = rshader->raw_builtins;
@@ -4841,7 +5746,15 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 				}
 			}
 
-			_render_geometry(e);
+			if (consume_tf_33 != nullptr) {
+				GLsizei vcount = consume_tf_33->resolve_vertex_count();
+				if (vcount > 0) {
+					glDrawArrays(consume_tf_33->tf_prim, 0, vcount);
+					storage->info.render.vertices_count += vcount;
+				}
+			} else {
+				_render_geometry(e);
+			}
 
 			if (rshader->raw_image_count > 0) {
 				if (s_image_procs.memory_barrier) {
@@ -4927,10 +5840,13 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 					state.scene_shader.set_conditional(SceneShaderGLES3::USE_LIGHTMAP_LAYERED, e->instance->lightmap_slice != -1);
 					state.scene_shader.set_conditional(SceneShaderGLES3::USE_LIGHTMAP_CAPTURE, !e->instance->lightmap_capture_data.empty() && !e->instance->lightmap.is_valid() && e->instance->gi_probe_instances.size() == 0);
 
-					state.scene_shader.set_conditional(SceneShaderGLES3::SHADELESS, false);
+					const bool use_pcss = (shadow_filter_mode == SHADOW_FILTER_PCSS) || rts_active_for_scene;
+					// Encode PCSS using the unused (SHADELESS && SHADOW_MODE_PCF_LOW && SHADOW_MODE_PCF_HIGH) combination
+					// so we stay within the 31-bit conditional limit (bit 31 is reserved for UBERSHADER_FLAG).
+					state.scene_shader.set_conditional(SceneShaderGLES3::SHADELESS, use_pcss);
 
 					state.scene_shader.set_conditional(SceneShaderGLES3::USE_FORWARD_LIGHTING, !p_directional_add);
-					state.scene_shader.set_conditional(SceneShaderGLES3::USE_VERTEX_LIGHTING, (e->sort_key & SORT_KEY_VERTEX_LIT_FLAG));
+					state.scene_shader.set_conditional(SceneShaderGLES3::USE_VERTEX_LIGHTING, !rts_active_for_scene && (e->sort_key & SORT_KEY_VERTEX_LIT_FLAG));
 
 					state.scene_shader.set_conditional(SceneShaderGLES3::USE_LIGHT_DIRECTIONAL, use_directional);
 					state.scene_shader.set_conditional(SceneShaderGLES3::LIGHT_DIRECTIONAL_SHADOW, false);
@@ -4938,10 +5854,9 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 					state.scene_shader.set_conditional(SceneShaderGLES3::LIGHT_USE_PSSM3, false);
 					state.scene_shader.set_conditional(SceneShaderGLES3::LIGHT_USE_PSSM2, false);
 					state.scene_shader.set_conditional(SceneShaderGLES3::LIGHT_USE_PSSM_BLEND, false);
-					// If both "low" and "high" are enabled, PCF25 is used (it's the highest quality option).
-					// This is done to avoid having too many conditionals (more than 32), which breaks the shader compiler.
-					state.scene_shader.set_conditional(SceneShaderGLES3::SHADOW_MODE_PCF_LOW, shadow_filter_mode == SHADOW_FILTER_PCF5 || shadow_filter_mode == SHADOW_FILTER_PCF25);
-					state.scene_shader.set_conditional(SceneShaderGLES3::SHADOW_MODE_PCF_HIGH, shadow_filter_mode == SHADOW_FILTER_PCF13 || shadow_filter_mode == SHADOW_FILTER_PCF25);
+					// If both "low" and "high" are enabled (without SHADELESS), PCF25 is used.
+					state.scene_shader.set_conditional(SceneShaderGLES3::SHADOW_MODE_PCF_LOW, use_pcss || shadow_filter_mode == SHADOW_FILTER_PCF5 || shadow_filter_mode == SHADOW_FILTER_PCF25);
+					state.scene_shader.set_conditional(SceneShaderGLES3::SHADOW_MODE_PCF_HIGH, use_pcss || shadow_filter_mode == SHADOW_FILTER_PCF13 || shadow_filter_mode == SHADOW_FILTER_PCF25);
 					state.scene_shader.set_conditional(SceneShaderGLES3::SHADOW_USE_DITHERING, shadow_use_dithering);
 					state.scene_shader.set_conditional(SceneShaderGLES3::USE_RADIANCE_MAP, use_radiance_map);
 					state.scene_shader.set_conditional(SceneShaderGLES3::USE_CONTACT_SHADOWS, state.used_contact_shadows);
@@ -5017,6 +5932,8 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 			}
 		}
 
+		TessFeedbackRecord *consume_tf_std = _find_active_tess_feedback(e->instance, e->geometry, (uintptr_t)material, storage->frame.count);
+
 		bool use_opaque_prepass = e->sort_key & RenderList::SORT_KEY_OPAQUE_PRE_PASS;
 
 		if (use_opaque_prepass != prev_opaque_prepass) {
@@ -5024,11 +5941,15 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 			rebind = true;
 		}
 
-		bool use_instancing = e->instance->base_type == VS::INSTANCE_MULTIMESH || e->instance->base_type == VS::INSTANCE_PARTICLES;
+		bool use_instancing = (consume_tf_std == nullptr) && (e->instance->base_type == VS::INSTANCE_MULTIMESH || e->instance->base_type == VS::INSTANCE_PARTICLES);
 
 		if (use_instancing != prev_use_instancing) {
 			state.scene_shader.set_conditional(SceneShaderGLES3::USE_INSTANCING, use_instancing);
 			rebind = true;
+		}
+
+		if (consume_tf_std != nullptr) {
+			skeleton = nullptr;
 		}
 
 		if (prev_skeleton != skeleton) {
@@ -5045,7 +5966,7 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 
 		state.scene_shader.set_conditional(SceneShaderGLES3::USE_PHYSICAL_LIGHT_ATTENUATION, storage->config.use_physical_light_attenuation);
 
-		bool octahedral_compression = e->instance->base_type != VS::INSTANCE_IMMEDIATE &&
+		bool octahedral_compression = (consume_tf_std == nullptr) && e->instance->base_type != VS::INSTANCE_IMMEDIATE &&
 				((RasterizerStorageGLES3::Surface *)e->geometry)->format & VisualServer::ArrayFormat::ARRAY_FLAG_USE_OCTAHEDRAL_COMPRESSION &&
 				!(((RasterizerStorageGLES3::Surface *)e->geometry)->blend_shapes.size() && e->instance->blend_values.size());
 		if (octahedral_compression != prev_octahedral_compression) {
@@ -5073,11 +5994,23 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 			continue;
 		}
 
+		if (rebind) {
+			bool rts_bound = rts_active_for_scene && rts_result.valid;
+			state.scene_shader.set_uniform(SceneShaderGLES3::USE_RT_SHADOWS, rts_bound);
+			if (rts_bound) {
+				state.scene_shader.set_uniform(SceneShaderGLES3::RTS_TILE_PARAMS, 1.0f / (float)MAX(rts_result.tiles_x, 1), 1.0f / (float)MAX(rts_result.tiles_y, 1), 0.5f / (float)MAX(rts_result.trace_w, 1), 0.5f / (float)MAX(rts_result.trace_h, 1));
+				state.scene_shader.set_uniform(SceneShaderGLES3::RTS_TRACE_RES, Vector2((float)rts_result.trace_w, (float)rts_result.trace_h));
+			}
+		}
+
 		if (!(e->sort_key & SORT_KEY_UNSHADED_FLAG) && !p_directional_add && !p_shadow) {
 			_setup_light(e, p_view_transform);
 		}
 
-		if (e->owner != prev_owner || prev_base_type != e->instance->base_type || prev_geometry != e->geometry) {
+		if (consume_tf_std != nullptr) {
+			consume_tf_std->bind_main_vao();
+			storage->info.render.surface_switch_count++;
+		} else if (e->owner != prev_owner || prev_base_type != e->instance->base_type || prev_geometry != e->geometry) {
 			_setup_geometry(e, p_view_transform);
 			storage->info.render.surface_switch_count++;
 		}
@@ -5119,12 +6052,23 @@ void RasterizerSceneGLES3::_render_list(RenderList::Element **p_elements, int p_
 			}
 		}
 
-		_render_geometry(e);
+		if (consume_tf_std != nullptr) {
+			GLsizei vcount = consume_tf_std->resolve_vertex_count();
+			if (vcount > 0) {
+				glDrawArrays(consume_tf_std->tf_prim, 0, vcount);
+				storage->info.render.vertices_count += vcount;
+			}
+			prev_geometry = nullptr;
+			prev_owner = nullptr;
+			prev_base_type = VS::INSTANCE_MAX;
+		} else {
+			_render_geometry(e);
+			prev_base_type = e->instance->base_type;
+			prev_geometry = e->geometry;
+			prev_owner = e->owner;
+		}
 
 		prev_material = material;
-		prev_base_type = e->instance->base_type;
-		prev_geometry = e->geometry;
-		prev_owner = e->owner;
 		prev_shading = shading;
 		prev_skeleton = skeleton;
 		prev_use_instancing = use_instancing;
@@ -5594,9 +6538,7 @@ void RasterizerSceneGLES3::_setup_environment(Environment *env, const CameraMatr
 		state.ubo_data.shadow_directional_pixel_size[1] = 1.0 / directional_shadow.size;
 
 		WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + storage->config.max_texture_image_units - 5);
-		glBindTexture(GL_TEXTURE_2D, directional_shadow.depth);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LESS);
+		_configure_shadow_depth_texture(directional_shadow.depth, GL_LESS);
 	}
 
 	glBindBuffer(GL_UNIFORM_BUFFER, state.scene_ubo);
@@ -5723,6 +6665,40 @@ void RasterizerSceneGLES3::_setup_directional_light(int p_index, const Transform
 		// To prevent the need for a fade to, store the fade to in the final split offset.
 		// It will either be the same as before, or the maximum split offset.
 		ubo_data.shadow_split_offsets[3] = ubo_data.shadow_split_offsets[shadow_count - 1];
+	}
+
+	if (rts_active_for_scene) {
+		rts_has_dir_light = li->light_ptr->shadow;
+		state.scene_shader.set_conditional(SceneShaderGLES3::LIGHT_DIRECTIONAL_SHADOW, rts_has_dir_light);
+		if (rts_has_dir_light) {
+			float max_d = li->light_ptr->param[VS::LIGHT_PARAM_SHADOW_MAX_DISTANCE];
+			if (max_d <= 0.0f) {
+				max_d = 120.0f;
+			}
+			const float fade_start = li->light_ptr->param[VS::LIGHT_PARAM_SHADOW_FADE_START];
+			ubo_data.shadow_split_offsets[3] = max_d;
+			ubo_data.fade_from = max_d * MIN(fade_start, 0.999f);
+
+			Color sc = li->light_ptr->shadow_color.to_linear();
+			ubo_data.light_shadow_color_contact[0] = sc.r;
+			ubo_data.light_shadow_color_contact[1] = sc.g;
+			ubo_data.light_shadow_color_contact[2] = sc.b;
+
+			Transform lxf = li->transform;
+			lxf.orthonormalize();
+			rts_dir_light = GL43RTShadows::LightSpec();
+			rts_dir_light.type = GL43RTShadows::LightSpec::LIGHT_DIRECTIONAL;
+			rts_dir_light.dir = lxf.basis.get_axis(Vector3::AXIS_Z).normalized();
+			rts_dir_light.light_size = li->light_ptr->param[VS::LIGHT_PARAM_SIZE];
+			rts_dir_light.shadow_blur = li->light_ptr->param[VS::LIGHT_PARAM_SHADOW_BLUR];
+			rts_dir_light.max_distance = max_d;
+			rts_dir_light.shadow_cull_mask = li->light_ptr->shadow_cull_mask;
+
+			if (rts_result.valid && p_index != rts_traced_dir_index) {
+				_run_rts_pass_and_bind(true);
+				rts_traced_dir_index = p_index;
+			}
+		}
 	}
 
 	ubo_data.shadow_blur = li->light_ptr->param[VS::LIGHT_PARAM_SHADOW_BLUR];
@@ -5884,11 +6860,30 @@ void RasterizerSceneGLES3::_setup_lights(RID *p_light_cull_result, int p_light_c
 				}
 
 				float omni_energy = li->light_ptr->param[VS::LIGHT_PARAM_ENERGY];
+				int omni_rts_slot = -1;
+				if (rts_active_for_scene && li->light_ptr->shadow) {
+					if ((int)rts_local_lights.size() < GL43RTShadows::get_singleton()->get_max_local_lights()) {
+						omni_rts_slot = (int)rts_local_lights.size();
+						GL43RTShadows::LightSpec spec;
+						spec.type = GL43RTShadows::LightSpec::LIGHT_OMNI;
+						spec.pos = li->transform.origin;
+						spec.range = li->light_ptr->param[VS::LIGHT_PARAM_RANGE];
+						spec.light_size = li->light_ptr->param[VS::LIGHT_PARAM_SIZE];
+						spec.shadow_blur = li->light_ptr->param[VS::LIGHT_PARAM_SHADOW_BLUR];
+						spec.shadow_cull_mask = li->light_ptr->shadow_cull_mask;
+						spec.is_square = (int(Math::round(li->light_ptr->param[VS::LIGHT_PARAM_SQUARE_SHAPE])) & 1) != 0;
+						rts_local_lights.push_back(spec);
+						ubo_data.light_params[3] = 1.0f;
+					} else {
+						ubo_data.light_params[3] = 0.0f;
+					}
+				}
+
 				ubo_data.shadow.light_projector_color[0] = li->light_ptr->projector_color.r * omni_energy;
 				ubo_data.shadow.light_projector_color[1] = li->light_ptr->projector_color.g * omni_energy;
 				ubo_data.shadow.light_projector_color[2] = li->light_ptr->projector_color.b * omni_energy;
 				ubo_data.shadow.light_projector_color[3] = li->light_ptr->projector_color.a;
-				ubo_data.shadow.light_projector_params[0] = 0.0f;
+				ubo_data.shadow.light_projector_params[0] = float(omni_rts_slot);
 				ubo_data.shadow.light_projector_params[1] = float(omni_proj_layer);
 				int omni_proj_flags = 0;
 				if (li->light_ptr->projector_use_as_shadow_blur_map) omni_proj_flags |= 1;
@@ -6002,11 +6997,36 @@ void RasterizerSceneGLES3::_setup_lights(RID *p_light_cull_result, int p_light_c
 				}
 
 				float spot_energy = li->light_ptr->param[VS::LIGHT_PARAM_ENERGY];
+				int spot_rts_slot = -1;
+				if (rts_active_for_scene && li->light_ptr->shadow) {
+					if ((int)rts_local_lights.size() < GL43RTShadows::get_singleton()->get_max_local_lights()) {
+						spot_rts_slot = (int)rts_local_lights.size();
+						Transform slxf = li->transform;
+						slxf.orthonormalize();
+						int shape_flags = int(Math::round(li->light_ptr->param[VS::LIGHT_PARAM_SQUARE_SHAPE]));
+						GL43RTShadows::LightSpec spec;
+						spec.type = GL43RTShadows::LightSpec::LIGHT_SPOT;
+						spec.pos = slxf.origin;
+						spec.dir = (-slxf.basis.get_axis(Vector3::AXIS_Z)).normalized();
+						spec.range = li->light_ptr->param[VS::LIGHT_PARAM_RANGE];
+						spec.spot_cos_cutoff = Math::cos(Math::deg2rad(li->light_ptr->param[VS::LIGHT_PARAM_SPOT_ANGLE]));
+						spec.light_size = li->light_ptr->param[VS::LIGHT_PARAM_SIZE];
+						spec.shadow_blur = li->light_ptr->param[VS::LIGHT_PARAM_SHADOW_BLUR];
+						spec.shadow_cull_mask = li->light_ptr->shadow_cull_mask;
+						spec.is_square = (shape_flags & 1) != 0;
+						spec.is_tube = (shape_flags & 2) != 0;
+						rts_local_lights.push_back(spec);
+						ubo_data.light_params[3] = 1.0f;
+					} else {
+						ubo_data.light_params[3] = 0.0f;
+					}
+				}
+
 				ubo_data.shadow.light_projector_color[0] = li->light_ptr->projector_color.r * spot_energy;
 				ubo_data.shadow.light_projector_color[1] = li->light_ptr->projector_color.g * spot_energy;
 				ubo_data.shadow.light_projector_color[2] = li->light_ptr->projector_color.b * spot_energy;
 				ubo_data.shadow.light_projector_color[3] = li->light_ptr->projector_color.a;
-				ubo_data.shadow.light_projector_params[0] = 0.0f;
+				ubo_data.shadow.light_projector_params[0] = float(spot_rts_slot);
 				ubo_data.shadow.light_projector_params[1] = float(spot_proj_layer);
 				int spot_proj_flags = 0;
 				if (li->light_ptr->projector_use_as_shadow_blur_map) spot_proj_flags |= 1;
@@ -6934,7 +7954,28 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 	int max_glow_level = -1;
 	int glow_mask = 0;
 
+	bool streaks_enabled = false;
+	int streaks_mode = 0;
+	float streaks_intensity = 0.0f;
+	float streaks_length = 0.0f;
+	float streaks_angle = 0.0f;
+	float streaks_chromatic = 0.0f;
+	float streaks_threshold = 0.0f;
+	Color streaks_color(1.0f, 1.0f, 1.0f);
+
 	if (env && env->glow_enabled) {
+		godot_env_get_glow_streaks(
+				env->self_id,
+				streaks_enabled,
+				streaks_mode,
+				streaks_intensity,
+				streaks_length,
+				streaks_angle,
+				streaks_chromatic,
+				streaks_threshold,
+				streaks_color);
+		streaks_enabled = streaks_enabled && streaks_intensity > 0.001f && streaks_length > 0.001f && storage->frame.current_rt->effects.mip_maps[1].sizes.size() > 0;
+
 		for (int i = 0; i < VS::MAX_GLOW_LEVELS; i++) {
 			if (env->glow_levels & (1 << i)) {
 				if (i >= storage->frame.current_rt->effects.mip_maps[1].sizes.size()) {
@@ -6948,10 +7989,18 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 			}
 		}
 
+		int glow_blur_levels = max_glow_level;
+		if (streaks_enabled) {
+			int min_streak_levels = MIN(2, storage->frame.current_rt->effects.mip_maps[1].sizes.size() - 1);
+			if (glow_blur_levels < min_streak_levels) {
+				glow_blur_levels = min_streak_levels;
+			}
+		}
+
 		//blur diffuse into effect mipmaps using separatable convolution
 		//storage->shaders.copy.set_conditional(CopyShaderGLES3::GAUSSIAN_HORIZONTAL,true);
 
-		for (int i = 0; i < (max_glow_level + 1); i++) {
+		for (int i = 0; i < (glow_blur_levels + 1); i++) {
 			int vp_w = storage->frame.current_rt->effects.mip_maps[1].sizes[i].width;
 			int vp_h = storage->frame.current_rt->effects.mip_maps[1].sizes[i].height;
 			glViewport(0, 0, vp_w, vp_h);
@@ -7006,6 +8055,204 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 			_copy_screen();
 			state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::GLOW_GAUSSIAN_VERTICAL, false);
 		}
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::USE_GLOW_HIGH_QUALITY, false);
+
+		int streak_mip = MIN(1, storage->frame.current_rt->effects.mip_maps[1].sizes.size() - 1);
+		if (streaks_enabled && glow_blur_levels >= 0 && streak_mip >= 0) {
+			int vp_w = storage->frame.current_rt->effects.mip_maps[1].sizes[streak_mip].width;
+			int vp_h = storage->frame.current_rt->effects.mip_maps[1].sizes[streak_mip].height;
+
+			if (glow_streak_scratch.fbo == 0 || glow_streak_scratch.width != vp_w || glow_streak_scratch.height != vp_h) {
+				if (glow_streak_scratch.color) {
+					glDeleteTextures(1, &glow_streak_scratch.color);
+					glow_streak_scratch.color = 0;
+				}
+				if (glow_streak_scratch.fbo) {
+					glDeleteFramebuffers(1, &glow_streak_scratch.fbo);
+					glow_streak_scratch.fbo = 0;
+				}
+
+				glGenFramebuffers(1, &glow_streak_scratch.fbo);
+				glGenTextures(1, &glow_streak_scratch.color);
+				WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+				glBindTexture(GL_TEXTURE_2D, glow_streak_scratch.color);
+				GLenum internal_fmt = storage->config.framebuffer_half_float_supported ? GL_RGBA16F : GL_RGBA8;
+				GLenum pixel_type = storage->config.framebuffer_half_float_supported ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
+				glTexImage2D(GL_TEXTURE_2D, 0, internal_fmt, vp_w, vp_h, 0, GL_RGBA, pixel_type, nullptr);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+				glBindFramebuffer(GL_FRAMEBUFFER, glow_streak_scratch.fbo);
+				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glow_streak_scratch.color, 0);
+				glow_streak_scratch.width = vp_w;
+				glow_streak_scratch.height = vp_h;
+			}
+
+			glViewport(0, 0, vp_w, vp_h);
+			glBindFramebuffer(GL_FRAMEBUFFER, storage->frame.current_rt->effects.mip_maps[1].sizes[streak_mip].fbo);
+			glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+			glClear(GL_COLOR_BUFFER_BIT);
+
+			int num_axes = CLAMP(streaks_mode + 1, 1, 4);
+			float base_angle = Math::deg2rad(streaks_angle);
+			float step_scale = CLAMP(0.5f + streaks_length * 0.75f, 0.5f, 2.0f);
+			float atten = Math::exp(-3.5f / MAX(3.0f, streaks_length * 28.0f));
+			float sample_lod = CLAMP(1.0f + (step_scale - 0.8f) * 0.8f, 1.0f, MIN(float(glow_blur_levels + 1), 2.0f));
+			Vector2 pix_size(1.0f / vp_w, 1.0f / vp_h);
+
+			for (int d = 0; d < num_axes; d++) {
+				float theta = base_angle + float(d) * (float(Math_PI) / float(num_axes));
+				for (int side = -1; side <= 1; side += 2) {
+					Vector2 dir(Math::cos(theta) * float(side), Math::sin(theta) * float(side));
+
+					// Pass 0: mip_maps[0].color -> glow_streak_scratch
+					glDisable(GL_BLEND);
+					state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::GLOW_STREAKS_PASS0, true);
+					state.effect_blur_shader.bind();
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::PIXEL_SIZE, pix_size);
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::LOD, sample_lod);
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::GLOW_STREAK_DIR, dir * step_scale);
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::GLOW_STREAK_ATTEN, atten);
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::GLOW_STREAK_THRESHOLD, streaks_threshold);
+
+					WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+					glBindTexture(GL_TEXTURE_2D, storage->frame.current_rt->effects.mip_maps[0].color);
+					glBindFramebuffer(GL_FRAMEBUFFER, glow_streak_scratch.fbo);
+					_copy_screen(true);
+					state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::GLOW_STREAKS_PASS0, false);
+
+					// Pass 1: glow_streak_scratch -> mip_maps[1].sizes[streak_mip] (additive)
+					glEnable(GL_BLEND);
+					glBlendEquation(GL_FUNC_ADD);
+					glBlendFunc(GL_ONE, GL_ONE);
+					state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::GLOW_STREAKS_PASS1, true);
+					state.effect_blur_shader.bind();
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::PIXEL_SIZE, pix_size);
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::GLOW_STREAK_DIR, dir * (step_scale * 8.0f));
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::GLOW_STREAK_ATTEN, atten);
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::GLOW_STREAK_CHROMATIC, streaks_chromatic);
+					state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::GLOW_STREAK_AXES, float(num_axes));
+
+					WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+					glBindTexture(GL_TEXTURE_2D, glow_streak_scratch.color);
+					glBindFramebuffer(GL_FRAMEBUFFER, storage->frame.current_rt->effects.mip_maps[1].sizes[streak_mip].fbo);
+					_copy_screen();
+					state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::GLOW_STREAKS_PASS1, false);
+				}
+			}
+
+			glDisable(GL_BLEND);
+		}
+
+		glViewport(0, 0, storage->frame.current_rt->width, storage->frame.current_rt->height);
+	}
+
+	bool lf_enabled = false;
+	float lf_intensity = 0.0f;
+	float lf_threshold = 1.5f;
+	int lf_ghosts = 4;
+	float lf_dispersal = 0.35f;
+	float lf_halo_width = 0.45f;
+	float lf_halo_intensity = 1.0f;
+	float lf_chromatic = 0.5f;
+	Color lf_color(1.0f, 1.0f, 1.0f);
+
+	if (env) {
+		godot_env_get_lens_flare(
+				env->self_id,
+				lf_enabled,
+				lf_intensity,
+				lf_threshold,
+				lf_ghosts,
+				lf_dispersal,
+				lf_halo_width,
+				lf_halo_intensity,
+				lf_chromatic,
+				lf_color);
+		lf_enabled = lf_enabled && lf_intensity > 0.001f && (lf_ghosts > 0 || lf_halo_intensity > 0.001f);
+	}
+
+	if (lf_enabled) {
+		int lf_w = MAX(1, storage->frame.current_rt->width / 4);
+		int lf_h = MAX(1, storage->frame.current_rt->height / 4);
+
+		if (lens_flare_buffers.fbo[0] == 0 || lens_flare_buffers.width != lf_w || lens_flare_buffers.height != lf_h) {
+			for (int k = 0; k < 2; k++) {
+				if (lens_flare_buffers.color[k]) {
+					glDeleteTextures(1, &lens_flare_buffers.color[k]);
+					lens_flare_buffers.color[k] = 0;
+				}
+				if (lens_flare_buffers.fbo[k]) {
+					glDeleteFramebuffers(1, &lens_flare_buffers.fbo[k]);
+					lens_flare_buffers.fbo[k] = 0;
+				}
+				glGenFramebuffers(1, &lens_flare_buffers.fbo[k]);
+				glGenTextures(1, &lens_flare_buffers.color[k]);
+				WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+				glBindTexture(GL_TEXTURE_2D, lens_flare_buffers.color[k]);
+				GLenum internal_fmt = storage->config.framebuffer_half_float_supported ? GL_RGBA16F : GL_RGBA8;
+				GLenum pixel_type = storage->config.framebuffer_half_float_supported ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
+				glTexImage2D(GL_TEXTURE_2D, 0, internal_fmt, lf_w, lf_h, 0, GL_RGBA, pixel_type, nullptr);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+				glBindFramebuffer(GL_FRAMEBUFFER, lens_flare_buffers.fbo[k]);
+				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, lens_flare_buffers.color[k], 0);
+			}
+			lens_flare_buffers.width = lf_w;
+			lens_flare_buffers.height = lf_h;
+		}
+
+		Vector2 lf_pix(1.0f / lf_w, 1.0f / lf_h);
+		glViewport(0, 0, lf_w, lf_h);
+		glDisable(GL_BLEND);
+
+		// Pass 0: Downsample + soft threshold + exposure + border fade -> buffers[0]
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::LENS_FLARE_THRESHOLD, true);
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::GLOW_USE_AUTO_EXPOSURE, env->auto_exposure);
+		state.effect_blur_shader.bind();
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::PIXEL_SIZE, lf_pix);
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::EXPOSURE, env->tone_mapper_exposure);
+		if (env->auto_exposure) {
+			state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::AUTO_EXPOSURE_GREY, env->auto_exposure_grey);
+			WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_2D, storage->frame.current_rt->exposure.color);
+		}
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::LENS_FLARE_THRESHOLD_VALUE, lf_threshold);
+		WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, composite_from);
+		glBindFramebuffer(GL_FRAMEBUFFER, lens_flare_buffers.fbo[0]);
+		_copy_screen(true);
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::LENS_FLARE_THRESHOLD, false);
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::GLOW_USE_AUTO_EXPOSURE, false);
+
+		// Pass 1: 9-tap tent blur -> buffers[1]
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::LENS_FLARE_BLUR, true);
+		state.effect_blur_shader.bind();
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::PIXEL_SIZE, lf_pix);
+		WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, lens_flare_buffers.color[0]);
+		glBindFramebuffer(GL_FRAMEBUFFER, lens_flare_buffers.fbo[1]);
+		_copy_screen(true);
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::LENS_FLARE_BLUR, false);
+
+		// Pass 2: Ghosts + chromatic halo -> buffers[0]
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::LENS_FLARE_GENERATE, true);
+		state.effect_blur_shader.bind();
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::PIXEL_SIZE, lf_pix);
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::LENS_FLARE_GHOSTS, lf_ghosts);
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::LENS_FLARE_DISPERSAL, lf_dispersal);
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::LENS_FLARE_HALO_WIDTH, lf_halo_width);
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::LENS_FLARE_HALO_INTENSITY, lf_halo_intensity);
+		state.effect_blur_shader.set_uniform(EffectBlurShaderGLES3::LENS_FLARE_CHROMATIC, lf_chromatic);
+		WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, lens_flare_buffers.color[1]);
+		glBindFramebuffer(GL_FRAMEBUFFER, lens_flare_buffers.fbo[0]);
+		_copy_screen(true);
+		state.effect_blur_shader.set_conditional(EffectBlurShaderGLES3::LENS_FLARE_GENERATE, false);
 
 		glViewport(0, 0, storage->frame.current_rt->width, storage->frame.current_rt->height);
 	}
@@ -7032,7 +8279,7 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_DEBANDING, storage->frame.current_rt->use_debanding);
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_SHARPENING, storage->frame.current_rt->sharpen_intensity >= 0.001);
 
-	if (env && max_glow_level >= 0) {
+	if (env && (max_glow_level >= 0 || streaks_enabled)) {
 		for (int i = 0; i < (max_glow_level + 1); i++) {
 			if (glow_mask & (1 << i)) {
 				if (i == 0) {
@@ -7059,6 +8306,12 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 			}
 		}
 
+		if (streaks_enabled) {
+			state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_STREAKS, true);
+			WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE5);
+			glBindTexture(GL_TEXTURE_2D, storage->frame.current_rt->effects.mip_maps[1].color);
+		}
+
 		state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_SCREEN, env->glow_blend_mode == VS::GLOW_BLEND_MODE_SCREEN);
 		state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_SOFTLIGHT, env->glow_blend_mode == VS::GLOW_BLEND_MODE_SOFTLIGHT);
 		state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_REPLACE, env->glow_blend_mode == VS::GLOW_BLEND_MODE_REPLACE);
@@ -7076,6 +8329,12 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 		}
 	}
 
+	if (lf_enabled) {
+		state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_LENS_FLARE, true);
+		WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE6);
+		glBindTexture(GL_TEXTURE_2D, lens_flare_buffers.color[0]);
+	}
+
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::DISABLE_ALPHA, !storage->frame.current_rt->flags[RasterizerStorage::RENDER_TARGET_TRANSPARENT]);
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::V_FLIP, storage->frame.current_rt->flags[RasterizerStorage::RENDER_TARGET_VFLIP]);
 	state.tonemap_shader.bind();
@@ -7084,9 +8343,17 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 		state.tonemap_shader.set_uniform(TonemapShaderGLES3::EXPOSURE, env->tone_mapper_exposure);
 		state.tonemap_shader.set_uniform(TonemapShaderGLES3::WHITE, env->tone_mapper_exposure_white);
 
-		if (max_glow_level >= 0) {
+		if (max_glow_level >= 0 || streaks_enabled) {
 			state.tonemap_shader.set_uniform(TonemapShaderGLES3::GLOW_INTENSITY, env->glow_intensity);
 			state.tonemap_shader.set_uniform(TonemapShaderGLES3::GLOW_MAP_STRENGTH, env->glow_map_strength);
+
+			if (streaks_enabled) {
+				Color linear_streak_col = streaks_color.to_linear();
+				int streak_mip = MIN(1, storage->frame.current_rt->effects.mip_maps[1].sizes.size() - 1);
+				state.tonemap_shader.set_uniform(TonemapShaderGLES3::GLOW_STREAKS_INTENSITY, streaks_intensity);
+				state.tonemap_shader.set_uniform(TonemapShaderGLES3::GLOW_STREAKS_COLOR, Vector3(linear_streak_col.r, linear_streak_col.g, linear_streak_col.b));
+				state.tonemap_shader.set_uniform(TonemapShaderGLES3::GLOW_STREAKS_LOD, float(MAX(0, streak_mip)));
+			}
 
 			RasterizerStorageGLES3::Texture *tex = storage->texture_owner.getornull(env->glow_map);
 			if (tex) {
@@ -7105,6 +8372,12 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 			WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE1);
 			glBindTexture(GL_TEXTURE_2D, storage->frame.current_rt->exposure.color);
 			state.tonemap_shader.set_uniform(TonemapShaderGLES3::AUTO_EXPOSURE_GREY, env->auto_exposure_grey);
+		}
+
+		if (lf_enabled) {
+			Color linear_lf_col = lf_color.to_linear();
+			state.tonemap_shader.set_uniform(TonemapShaderGLES3::LENS_FLARE_INTENSITY, lf_intensity);
+			state.tonemap_shader.set_uniform(TonemapShaderGLES3::LENS_FLARE_COLOR, Vector3(linear_lf_col.r, linear_lf_col.g, linear_lf_col.b));
 		}
 
 		if (env->adjustments_enabled) {
@@ -7141,7 +8414,9 @@ void RasterizerSceneGLES3::_post_process(Environment *env, const CameraMatrix &p
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_LEVEL5, false);
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_LEVEL6, false);
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_LEVEL7, false);
+	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_STREAKS, false);
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_REPLACE, false);
+	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_LENS_FLARE, false);
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_SCREEN, false);
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_SOFTLIGHT, false);
 	state.tonemap_shader.set_conditional(TonemapShaderGLES3::USE_GLOW_FILTER_BICUBIC, false);
@@ -7183,7 +8458,22 @@ void RasterizerSceneGLES3::render_scene(const Transform &p_cam_transform, const 
 	ShadowAtlas *shadow_atlas = shadow_atlas_owner.getornull(p_shadow_atlas);
 	ReflectionAtlas *reflection_atlas = reflection_atlas_owner.getornull(p_reflection_atlas);
 
-	bool use_shadows = shadow_atlas && shadow_atlas->size;
+	rts_active_for_scene = (!p_reflection_probe.is_valid() &&
+			storage->frame.current_rt &&
+			storage->frame.current_rt->buffers.active &&
+			!storage->frame.current_rt->flags[RasterizerStorage::RENDER_TARGET_TRANSPARENT] &&
+			!storage->frame.current_rt->flags[RasterizerStorage::RENDER_TARGET_NO_3D_EFFECTS] &&
+			storage->frame.current_rt->render_mode != VS::VIEWPORT_RENDER_MODE_DEPTH_TEXTURE_ONLY &&
+			state.debug_draw != VS::VIEWPORT_DEBUG_DRAW_OVERDRAW &&
+			GL43RTShadows::get_singleton()->is_ready());
+	rts_has_dir_light = false;
+	rts_traced_dir_index = -1;
+	rts_local_lights.clear();
+	rts_result = GL43RTShadows::TraceResult();
+	rts_cam_transform = p_cam_transform;
+	rts_cam_projection = p_cam_projection;
+
+	bool use_shadows = (shadow_atlas && shadow_atlas->size) || rts_active_for_scene;
 
 	state.scene_shader.set_conditional(SceneShaderGLES3::USE_SHADOW, use_shadows);
 
@@ -7308,8 +8598,8 @@ void RasterizerSceneGLES3::render_scene(const Transform &p_cam_transform, const 
 	// Do depth prepass if it's explicitly enabled
 	bool use_depth_prepass = storage->config.use_depth_prepass;
 
-	// If contact shadows are used then we need to do depth prepass even if it's otherwise disabled
-	use_depth_prepass = use_depth_prepass || state.used_contact_shadows;
+	// If contact shadows or ray-traced shadows are used then we need to do depth prepass even if it's otherwise disabled
+	use_depth_prepass = use_depth_prepass || state.used_contact_shadows || rts_active_for_scene;
 
 	// Never do depth prepass if effects are disabled or if we render overdraws
 	use_depth_prepass = use_depth_prepass && storage->frame.current_rt && !storage->frame.current_rt->flags[RasterizerStorage::RENDER_TARGET_NO_3D_EFFECTS];
@@ -7340,9 +8630,11 @@ void RasterizerSceneGLES3::render_scene(const Transform &p_cam_transform, const 
 
 		glColorMask(1, 1, 1, 1);
 
-		if (state.used_contact_shadows) {
+		if (state.used_contact_shadows || rts_active_for_scene) {
 			_prepare_depth_texture();
-			_bind_depth_texture();
+			if (state.used_contact_shadows) {
+				_bind_depth_texture();
+			}
 		}
 
 		fb_cleared = true;
@@ -7625,6 +8917,7 @@ void RasterizerSceneGLES3::render_scene(const Transform &p_cam_transform, const 
 
 	if (state.directional_light_count == 0) {
 		directional_light = nullptr;
+		_run_rts_pass_and_bind(false);
 		_render_list(render_list.elements, render_list.element_count, p_cam_transform, p_cam_projection, sky, false, false, false, false, use_shadows);
 	} else {
 		for (int i = 0; i < state.directional_light_count; i++) {
@@ -7633,6 +8926,9 @@ void RasterizerSceneGLES3::render_scene(const Transform &p_cam_transform, const 
 				glEnable(GL_BLEND);
 			}
 			_setup_directional_light(i, p_cam_transform.affine_inverse(), use_shadows);
+			if (i == 0) {
+				_run_rts_pass_and_bind(false);
+			}
 			_render_list(render_list.elements, render_list.element_count, p_cam_transform, p_cam_projection, sky, false, false, false, i > 0, use_shadows);
 		}
 	}
@@ -7911,6 +9207,40 @@ void RasterizerSceneGLES3::render_scene(const Transform &p_cam_transform, const 
 		_prepare_depth_texture();
 	}
 	_post_process(env, p_cam_projection, pre_post_resolved);
+
+	// Evict stale tessellation feedback buffers for deleted/culled meshes
+	if ((storage->frame.count % 60ULL) == 0 && !s_tess_feedback_cache.empty()) {
+		Vector<TessFeedbackKey> to_erase;
+		for (Map<TessFeedbackKey, TessFeedbackRecord>::Element *E = s_tess_feedback_cache.front(); E; E = E->next()) {
+			if (E->get().last_frame + 120ULL < storage->frame.count) {
+				to_erase.push_back(E->key());
+			}
+		}
+		if (!to_erase.empty()) {
+			for (int k = 0; k < to_erase.size(); k++) {
+				TessFeedbackRecord &rec = s_tess_feedback_cache[to_erase[k]];
+				if (rec.main_vao) glDeleteVertexArrays(1, &rec.main_vao);
+			}
+			if (SharedGL43Context::get_singleton() && SharedGL43Context::get_singleton()->is_available()) {
+				SharedGL43Context::ScopedScope gl43;
+				if (gl43.is_active()) {
+					for (int k = 0; k < to_erase.size(); k++) {
+						TessFeedbackRecord &rec = s_tess_feedback_cache[to_erase[k]];
+						if (rec.tf_id) {
+							uint32_t id = (uint32_t)rec.tf_id;
+							SharedGL43Context::get_singleton()->delete_transform_feedbacks(1, &id);
+						}
+						if (rec.tf_vbo) glDeleteBuffers(1, &rec.tf_vbo);
+						if (rec.gl43_vao) glDeleteVertexArrays(1, &rec.gl43_vao);
+						if (rec.query_id) glDeleteQueries(1, &rec.query_id);
+					}
+				}
+			}
+			for (int k = 0; k < to_erase.size(); k++) {
+				s_tess_feedback_cache.erase(to_erase[k]);
+			}
+		}
+	}
 
 	// Force the depth texture to be updated
 	state.prepared_depth_texture = false;
@@ -8199,7 +9529,7 @@ void RasterizerSceneGLES3::render_shadow(RID p_light, RID p_shadow_atlas, int p_
 		// Avoid GL UB message id 131222 caused by shadow samplers not properly set up in the ubershader
 		WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + storage->config.max_texture_image_units - 6);
 		glBindTexture(GL_TEXTURE_2D, storage->resources.depth_tex);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, (shadow_filter_mode == SHADOW_FILTER_PCSS) ? GL_NONE : GL_COMPARE_REF_TO_TEXTURE);
 	}
 
 	_setup_environment(nullptr, light_projection, light_transform);
@@ -8325,6 +9655,52 @@ bool RasterizerSceneGLES3::free(RID p_rid) {
 
 void RasterizerSceneGLES3::set_debug_draw_mode(VS::ViewportDebugDraw p_debug_draw) {
 	state.debug_draw = p_debug_draw;
+}
+
+void RasterizerSceneGLES3::_run_rts_pass_and_bind(bool p_dir_only) {
+	if (!rts_active_for_scene || !storage->frame.current_rt) {
+		return;
+	}
+	RasterizerStorageGLES3::RenderTarget *rt = storage->frame.current_rt;
+	GLuint depth_id = (rt->external.fbo != 0 && rt->external.depth != 0) ? rt->external.depth : rt->depth;
+	if (depth_id == 0) {
+		return;
+	}
+
+	uint64_t rt_key = (uint64_t)rt->texture.get_id();
+	if (p_dir_only) {
+		GL43RTShadows::TraceResult dres = GL43RTShadows::get_singleton()->trace_directional_only(
+				storage, rt_key, (uint32_t)depth_id, rt->width, rt->height,
+				rts_cam_transform, rts_cam_projection, rts_dir_light);
+		if (dres.valid) {
+			rts_result.dir_tex_id = dres.dir_tex_id;
+			WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + storage->config.max_texture_image_units - 5);
+			glBindTexture(GL_TEXTURE_2D, (GLuint)dres.dir_tex_id);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		}
+	} else {
+		rts_result = GL43RTShadows::get_singleton()->trace_scene(
+				storage, rt_key, (uint32_t)depth_id, rt->width, rt->height,
+				rts_cam_transform, rts_cam_projection,
+				rts_has_dir_light ? &rts_dir_light : nullptr,
+				rts_local_lights.data(), (int)rts_local_lights.size());
+		if (rts_result.valid) {
+			rts_traced_dir_index = 0;
+			WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + storage->config.max_texture_image_units - 5);
+			glBindTexture(GL_TEXTURE_2D, (GLuint)rts_result.dir_tex_id);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+			WRAPPED_GL_ACTIVE_TEXTURE(GL_TEXTURE0 + storage->config.max_texture_image_units - 6);
+			glBindTexture(GL_TEXTURE_2D, (GLuint)rts_result.local_tex_id);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		}
+	}
 }
 
 void RasterizerSceneGLES3::initialize() {
@@ -8512,7 +9888,7 @@ void RasterizerSceneGLES3::initialize() {
 		state.scene_shader.add_custom_define("#define MAX_SKELETON_BONES " + itos(state.max_skeleton_bones) + "\n");
 	}
 
-	shadow_filter_mode = SHADOW_FILTER_NEAREST;
+	shadow_filter_mode = ShadowFilterMode(int(GLOBAL_GET("rendering/quality/shadows/filter_mode")));
 	shadow_use_dithering = false;
 
 	{ //reflection cubemaps
@@ -8651,6 +10027,7 @@ void RasterizerSceneGLES3::initialize() {
 		state.scene_shader.init_async_compilation();
 	}
 
+	GL43RTShadows::get_singleton()->initialize();
 }
 
 
@@ -8880,7 +10257,15 @@ int RasterizerSceneGLES3::_get_projector_layer(RID p_texture) {
 }
 
 void RasterizerSceneGLES3::iteration() {
+	GL43RTShadows::get_singleton()->sync_settings();
+	GL43RTShadows::get_singleton()->step_gl_init();
+	GL43EffectHelpers::begin_rt_shader_init_frame();
+
+	ShadowFilterMode prev_shadow_filter_mode = shadow_filter_mode;
 	shadow_filter_mode = ShadowFilterMode(GLOBAL_GET_CACHED(int32_t, "rendering/quality/shadows/filter_mode"));
+	if ((prev_shadow_filter_mode == SHADOW_FILTER_PCSS) != (shadow_filter_mode == SHADOW_FILTER_PCSS)) {
+		_update_shadow_map_filter_modes();
+	}
 	if (ProjectSettings::get_singleton()->has_setting("rendering/quality/shadows/dither_mode")) {
 		shadow_dither_mode = int(GLOBAL_GET("rendering/quality/shadows/dither_mode"));
 	}
@@ -8999,6 +10384,25 @@ bool RasterizerSceneGLES3::_run_gl43_scene_hooks(int p_stage, const CameraMatrix
 }
 
 void RasterizerSceneGLES3::finalize() {
+	if (glow_streak_scratch.color) {
+		glDeleteTextures(1, &glow_streak_scratch.color);
+		glow_streak_scratch.color = 0;
+	}
+	if (glow_streak_scratch.fbo) {
+		glDeleteFramebuffers(1, &glow_streak_scratch.fbo);
+		glow_streak_scratch.fbo = 0;
+	}
+	for (int k = 0; k < 2; k++) {
+		if (lens_flare_buffers.color[k]) {
+			glDeleteTextures(1, &lens_flare_buffers.color[k]);
+			lens_flare_buffers.color[k] = 0;
+		}
+		if (lens_flare_buffers.fbo[k]) {
+			glDeleteFramebuffers(1, &lens_flare_buffers.fbo[k]);
+			lens_flare_buffers.fbo[k] = 0;
+		}
+	}
+	GL43RTShadows::get_singleton()->finalize();
 	if (!s_raw_compute_material_states.empty() && SharedGL43Context::get_singleton() && SharedGL43Context::get_singleton()->is_available()) {
 		SharedGL43Context::ScopedScope gl43;
 		if (gl43.is_active()) {
@@ -9011,6 +10415,29 @@ void RasterizerSceneGLES3::finalize() {
 			}
 		}
 	}
+	for (Map<TessFeedbackKey, TessFeedbackRecord>::Element *E = s_tess_feedback_cache.front(); E; E = E->next()) {
+		if (E->get().main_vao) {
+			glDeleteVertexArrays(1, &E->get().main_vao);
+			E->get().main_vao = 0;
+		}
+	}
+	if (SharedGL43Context::get_singleton() && SharedGL43Context::get_singleton()->is_available()) {
+		SharedGL43Context::ScopedScope gl43;
+		if (gl43.is_active()) {
+			s_raw_gl43_bridge.cleanup();
+			for (Map<TessFeedbackKey, TessFeedbackRecord>::Element *E = s_tess_feedback_cache.front(); E; E = E->next()) {
+				TessFeedbackRecord &rec = E->get();
+				if (rec.tf_id) {
+					uint32_t id = (uint32_t)rec.tf_id;
+					SharedGL43Context::get_singleton()->delete_transform_feedbacks(1, &id);
+				}
+				if (rec.tf_vbo) glDeleteBuffers(1, &rec.tf_vbo);
+				if (rec.gl43_vao) glDeleteVertexArrays(1, &rec.gl43_vao);
+				if (rec.query_id) glDeleteQueries(1, &rec.query_id);
+			}
+		}
+	}
+	s_tess_feedback_cache.clear();
 	s_raw_compute_material_states.clear();
 	s_raw_image_convert_cache.cleanup();
 	GL43EffectHelpers::shutdown_scene_hooks();
@@ -9038,6 +10465,7 @@ RasterizerSceneGLES3::RasterizerSceneGLES3() {
 		projector_slots[i].version = 0;
 	}
 
+	shadow_filter_mode = ShadowFilterMode(int(GLOBAL_GET("rendering/quality/shadows/filter_mode")));
 	directional_shadow_size = int(GLOBAL_GET("rendering/quality/directional_shadow/size"));
 
 	directional_shadow_16_bits = bool(GLOBAL_GET("rendering/quality/directional_shadow/16_bits"));

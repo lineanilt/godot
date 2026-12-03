@@ -67,6 +67,13 @@ public:
 		GLOW_BLEND_MODE_REPLACE,
 	};
 
+	enum GlowStreakMode {
+		GLOW_STREAK_ANAMORPHIC,
+		GLOW_STREAK_CROSS,
+		GLOW_STREAK_STAR_6,
+		GLOW_STREAK_STAR_8,
+	};
+
 	enum DOFBlurQuality {
 		DOF_BLUR_QUALITY_LOW,
 		DOF_BLUR_QUALITY_MEDIUM,
@@ -158,8 +165,30 @@ private:
 	float glow_map_strength;
 	Ref<Texture> glow_map;
 
+	bool glow_streaks_enabled;
+	GlowStreakMode glow_streaks_mode;
+	float glow_streaks_intensity;
+	float glow_streaks_length;
+	float glow_streaks_angle;
+	float glow_streaks_chromatic;
+	float glow_streaks_threshold;
+	Color glow_streaks_color;
+
 	void _update_glow();
 	void _update_glow_map();
+	void _update_glow_streaks();
+
+	bool lens_flare_enabled;
+	float lens_flare_intensity;
+	float lens_flare_threshold;
+	int lens_flare_ghosts;
+	float lens_flare_ghost_dispersal;
+	float lens_flare_halo_width;
+	float lens_flare_halo_intensity;
+	float lens_flare_chromatic;
+	Color lens_flare_color;
+
+	void _update_lens_flare();
 
 	bool dof_blur_far_enabled;
 	float dof_blur_far_distance;
@@ -359,6 +388,57 @@ public:
 	void set_glow_map(Ref<Texture> p_glow_map);
 	Ref<Texture> get_glow_map() const;
 
+	void set_glow_streaks_enabled(bool p_enabled);
+	bool is_glow_streaks_enabled() const;
+
+	void set_glow_streaks_mode(GlowStreakMode p_mode);
+	GlowStreakMode get_glow_streaks_mode() const;
+
+	void set_glow_streaks_intensity(float p_intensity);
+	float get_glow_streaks_intensity() const;
+
+	void set_glow_streaks_length(float p_length);
+	float get_glow_streaks_length() const;
+
+	void set_glow_streaks_angle(float p_angle);
+	float get_glow_streaks_angle() const;
+
+	void set_glow_streaks_chromatic(float p_chromatic);
+	float get_glow_streaks_chromatic() const;
+
+	void set_glow_streaks_threshold(float p_threshold);
+	float get_glow_streaks_threshold() const;
+
+	void set_glow_streaks_color(const Color &p_color);
+	Color get_glow_streaks_color() const;
+
+	void set_lens_flare_enabled(bool p_enabled);
+	bool is_lens_flare_enabled() const;
+
+	void set_lens_flare_intensity(float p_intensity);
+	float get_lens_flare_intensity() const;
+
+	void set_lens_flare_threshold(float p_threshold);
+	float get_lens_flare_threshold() const;
+
+	void set_lens_flare_ghosts(int p_ghosts);
+	int get_lens_flare_ghosts() const;
+
+	void set_lens_flare_ghost_dispersal(float p_dispersal);
+	float get_lens_flare_ghost_dispersal() const;
+
+	void set_lens_flare_halo_width(float p_width);
+	float get_lens_flare_halo_width() const;
+
+	void set_lens_flare_halo_intensity(float p_intensity);
+	float get_lens_flare_halo_intensity() const;
+
+	void set_lens_flare_chromatic(float p_chromatic);
+	float get_lens_flare_chromatic() const;
+
+	void set_lens_flare_color(const Color &p_color);
+	Color get_lens_flare_color() const;
+
 	void set_dof_blur_far_enabled(bool p_enable);
 	bool is_dof_blur_far_enabled() const;
 
@@ -440,6 +520,7 @@ public:
 VARIANT_ENUM_CAST(Environment::BGMode)
 VARIANT_ENUM_CAST(Environment::ToneMapper)
 VARIANT_ENUM_CAST(Environment::GlowBlendMode)
+VARIANT_ENUM_CAST(Environment::GlowStreakMode)
 VARIANT_ENUM_CAST(Environment::DOFBlurQuality)
 VARIANT_ENUM_CAST(Environment::SSAOQuality)
 VARIANT_ENUM_CAST(Environment::SSAOType)

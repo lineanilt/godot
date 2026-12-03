@@ -1,6 +1,10 @@
 #include "shared_gl43_context.h"
 
+#include "core/os/dir_access.h"
+#include "core/os/file_access.h"
+#include "core/os/os.h"
 #include "core/print_string.h"
+#include "core/project_settings.h"
 #include "drivers/gles3/rasterizer_storage_gles3.h"
 
 #if defined(WINDOWS_ENABLED)
@@ -74,8 +78,38 @@ static int s_x11_ctx_error_handler(void *, void *) {
 #ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
 #define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
 #endif
+#ifndef GL_SYNC_FLUSH_COMMANDS_BIT
+#define GL_SYNC_FLUSH_COMMANDS_BIT 0x00000001
+#endif
+#ifndef GL_TIMEOUT_EXPIRED
+#define GL_TIMEOUT_EXPIRED 0x911B
+#endif
 #ifndef GL_TIMEOUT_IGNORED
 #define GL_TIMEOUT_IGNORED 0xFFFFFFFFFFFFFFFFULL
+#endif
+#ifndef GL_COMPUTE_SHADER
+#define GL_COMPUTE_SHADER 0x91B9
+#endif
+#ifndef GL_TESS_EVALUATION_SHADER
+#define GL_TESS_EVALUATION_SHADER 0x8E87
+#endif
+#ifndef GL_TESS_CONTROL_SHADER
+#define GL_TESS_CONTROL_SHADER 0x8E88
+#endif
+#ifndef GL_GEOMETRY_SHADER
+#define GL_GEOMETRY_SHADER 0x8DD9
+#endif
+#ifndef GL_INTERLEAVED_ATTRIBS
+#define GL_INTERLEAVED_ATTRIBS 0x8C8C
+#endif
+#ifndef GL_PROGRAM_BINARY_RETRIEVABLE_HINT
+#define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
+#endif
+#ifndef GL_PROGRAM_BINARY_LENGTH
+#define GL_PROGRAM_BINARY_LENGTH 0x8741
+#endif
+#ifndef GL_NUM_PROGRAM_BINARY_FORMATS
+#define GL_NUM_PROGRAM_BINARY_FORMATS 0x87FE
 #endif
 
 typedef void(APIENTRY *PFN_glDispatchCompute)(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z);
@@ -83,7 +117,19 @@ typedef void(APIENTRY *PFN_glMemoryBarrier)(GLbitfield barriers);
 typedef void(APIENTRY *PFN_glBindImageTexture)(GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format);
 typedef void *(APIENTRY *PFN_glFenceSync)(GLenum condition, GLbitfield flags);
 typedef void(APIENTRY *PFN_glWaitSync)(void *sync, GLbitfield flags, uint64_t timeout);
+typedef uint32_t(APIENTRY *PFN_glClientWaitSync)(void *sync, GLbitfield flags, uint64_t timeout);
 typedef void(APIENTRY *PFN_glDeleteSync)(void *sync);
+typedef void(APIENTRY *PFN_glGetProgramBinary)(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, void *binary);
+typedef void(APIENTRY *PFN_glProgramBinary)(GLuint program, GLenum binaryFormat, const void *binary, GLsizei length);
+typedef void(APIENTRY *PFN_glProgramParameteri)(GLuint program, GLenum pname, GLint value);
+typedef void(APIENTRY *PFN_glPatchParameteri)(GLenum pname, GLint value);
+typedef void(APIENTRY *PFN_glGenTransformFeedbacks)(GLsizei n, GLuint *ids);
+typedef void(APIENTRY *PFN_glDeleteTransformFeedbacks)(GLsizei n, const GLuint *ids);
+typedef void(APIENTRY *PFN_glBindTransformFeedback)(GLenum target, GLuint id);
+typedef void(APIENTRY *PFN_glDrawTransformFeedback)(GLenum mode, GLuint id);
+
+static const uint32_t GL43_CACHE_MAGIC = 0x33344C47u; // "GL43"
+static const uint32_t GL43_CACHE_VERSION = 1u;
 
 SharedGL43Context *SharedGL43Context::get_singleton() {
 	static SharedGL43Context instance;
@@ -129,7 +175,25 @@ bool SharedGL43Context::_load_gl43_procs() {
 	fn_bind_image_texture = get_proc("glBindImageTexture");
 	fn_fence_sync = get_proc("glFenceSync");
 	fn_wait_sync = get_proc("glWaitSync");
+	fn_client_wait_sync = get_proc("glClientWaitSync");
 	fn_delete_sync = get_proc("glDeleteSync");
+	fn_get_program_binary = get_proc("glGetProgramBinary");
+	fn_program_binary = get_proc("glProgramBinary");
+	fn_program_parameter_i = get_proc("glProgramParameteri");
+	fn_patch_parameter_i = get_proc("glPatchParameteri");
+	fn_gen_transform_feedbacks = get_proc("glGenTransformFeedbacks");
+	fn_delete_transform_feedbacks = get_proc("glDeleteTransformFeedbacks");
+	fn_bind_transform_feedback = get_proc("glBindTransformFeedback");
+	fn_draw_transform_feedback = get_proc("glDrawTransformFeedback");
+
+	GLint num_bin_formats = 0;
+	glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &num_bin_formats);
+	program_binary_supported = (fn_get_program_binary && fn_program_binary && fn_program_parameter_i && num_bin_formats > 0);
+
+	const char *vendor = (const char *)glGetString(GL_VENDOR);
+	const char *renderer = (const char *)glGetString(GL_RENDERER);
+	const char *version = (const char *)glGetString(GL_VERSION);
+	driver_signature = String::utf8(vendor ? vendor : "") + "|" + String::utf8(renderer ? renderer : "") + "|" + String::utf8(version ? version : "");
 
 	return fn_dispatch_compute && fn_memory_barrier && fn_bind_image_texture;
 }
@@ -406,6 +470,10 @@ void SharedGL43Context::shutdown() {
 		lib_x11 = nullptr;
 	}
 #endif
+	{
+		MutexLock lock(cache_mutex);
+		program_binary_cache.clear();
+	}
 	available = false;
 	attempted = false;
 	nest_depth = 0;
@@ -520,5 +588,479 @@ void SharedGL43Context::memory_barrier(uint32_t p_barriers) const {
 void SharedGL43Context::bind_image_texture(uint32_t p_unit, uint32_t p_texture, int32_t p_level, bool p_layered, int32_t p_layer, uint32_t p_access, uint32_t p_format) const {
 	if (fn_bind_image_texture) {
 		((PFN_glBindImageTexture)fn_bind_image_texture)(p_unit, p_texture, p_level, p_layered ? GL_TRUE : GL_FALSE, p_layer, p_access, p_format);
+	}
+}
+
+void SharedGL43Context::patch_parameter_i(uint32_t p_pname, int32_t p_value) const {
+	if (fn_patch_parameter_i) {
+		((PFN_glPatchParameteri)fn_patch_parameter_i)((GLenum)p_pname, (GLint)p_value);
+	}
+}
+
+void SharedGL43Context::gen_transform_feedbacks(int p_count, uint32_t *r_ids) const {
+	if (fn_gen_transform_feedbacks) {
+		((PFN_glGenTransformFeedbacks)fn_gen_transform_feedbacks)((GLsizei)p_count, (GLuint *)r_ids);
+	}
+}
+
+void SharedGL43Context::delete_transform_feedbacks(int p_count, const uint32_t *p_ids) const {
+	if (fn_delete_transform_feedbacks) {
+		((PFN_glDeleteTransformFeedbacks)fn_delete_transform_feedbacks)((GLsizei)p_count, (const GLuint *)p_ids);
+	}
+}
+
+void SharedGL43Context::bind_transform_feedback(uint32_t p_target, uint32_t p_id) const {
+	if (fn_bind_transform_feedback) {
+		((PFN_glBindTransformFeedback)fn_bind_transform_feedback)((GLenum)p_target, (GLuint)p_id);
+	}
+}
+
+void SharedGL43Context::draw_transform_feedback(uint32_t p_mode, uint32_t p_id) const {
+	if (fn_draw_transform_feedback) {
+		((PFN_glDrawTransformFeedback)fn_draw_transform_feedback)((GLenum)p_mode, (GLuint)p_id);
+	}
+}
+
+void *SharedGL43Context::create_fence() const {
+	if (!fn_fence_sync) {
+		return nullptr;
+	}
+	void *sync_obj = ((PFN_glFenceSync)fn_fence_sync)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	glFlush();
+	return sync_obj;
+}
+
+bool SharedGL43Context::wait_fence(void *p_sync, uint64_t p_timeout_ns) const {
+	if (!p_sync) {
+		return true;
+	}
+	if (!fn_client_wait_sync) {
+		if (fn_delete_sync) {
+			((PFN_glDeleteSync)fn_delete_sync)(p_sync);
+		}
+		return true;
+	}
+	uint32_t res = ((PFN_glClientWaitSync)fn_client_wait_sync)(p_sync, GL_SYNC_FLUSH_COMMANDS_BIT, p_timeout_ns);
+	if (res == GL_TIMEOUT_EXPIRED) {
+		return false;
+	}
+	if (fn_delete_sync) {
+		((PFN_glDeleteSync)fn_delete_sync)(p_sync);
+	}
+	return true;
+}
+
+void SharedGL43Context::delete_fence(void *p_sync) const {
+	if (p_sync && fn_delete_sync) {
+		((PFN_glDeleteSync)fn_delete_sync)(p_sync);
+	}
+}
+
+bool SharedGL43Context::_is_shader_cache_enabled() const {
+	if (!program_binary_supported) {
+		return false;
+	}
+	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("rendering/quality/shaders/gl43_shader_cache")) {
+		return bool(ProjectSettings::get_singleton()->get("rendering/quality/shaders/gl43_shader_cache"));
+	}
+	return true;
+}
+
+std::string SharedGL43Context::_make_cache_key(const char *p_kind, const char *p_src_a, const char *p_src_b) const {
+	String payload = driver_signature + "\n" + String::utf8(p_kind ? p_kind : "") + "\n" + String::utf8(p_src_a ? p_src_a : "");
+	if (p_src_b) {
+		payload += "\n---\n" + String::utf8(p_src_b);
+	}
+	CharString hex = payload.sha256_text().ascii();
+	return std::string(hex.get_data());
+}
+
+uint32_t SharedGL43Context::_try_load_cached_program(const std::string &p_key) {
+	if (!_is_shader_cache_enabled()) {
+		return 0;
+	}
+
+	CachedBinary bin;
+	bool found_ram = false;
+	{
+		MutexLock lock(cache_mutex);
+		auto it = program_binary_cache.find(p_key);
+		if (it != program_binary_cache.end() && !it->second.data.empty()) {
+			bin = it->second;
+			found_ram = true;
+		}
+	}
+
+	String key_str = String::utf8(p_key.c_str());
+	String file_path = "user://shader_cache/gl43/" + key_str + ".bin";
+
+	if (!found_ram && OS::get_singleton() && !OS::get_singleton()->get_user_data_dir().empty()) {
+		FileAccess *f = FileAccess::open(file_path, FileAccess::READ);
+		if (f) {
+			uint32_t magic = f->get_32();
+			uint32_t ver = f->get_32();
+			uint32_t fmt = f->get_32();
+			uint32_t sz = f->get_32();
+			if (magic == GL43_CACHE_MAGIC && ver == GL43_CACHE_VERSION && sz > 0 && sz <= 64u * 1024u * 1024u) {
+				bin.format = fmt;
+				bin.data.resize(sz);
+				uint64_t got = f->get_buffer(bin.data.data(), sz);
+				if (got != sz) {
+					bin.data.clear();
+				}
+			}
+			memdelete(f);
+
+			if (!bin.data.empty()) {
+				MutexLock lock(cache_mutex);
+				program_binary_cache[p_key] = bin;
+			}
+		}
+	}
+
+	if (bin.data.empty()) {
+		return 0;
+	}
+
+	GLuint prog = glCreateProgram();
+	((PFN_glProgramBinary)fn_program_binary)(prog, (GLenum)bin.format, bin.data.data(), (GLsizei)bin.data.size());
+
+	GLint ok = 0;
+	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		glDeleteProgram(prog);
+		{
+			MutexLock lock(cache_mutex);
+			program_binary_cache.erase(p_key);
+		}
+		if (OS::get_singleton() && !OS::get_singleton()->get_user_data_dir().empty()) {
+			DirAccessRef dir = DirAccess::create(DirAccess::ACCESS_USERDATA);
+			if (dir && dir->file_exists(file_path)) {
+				dir->remove(file_path);
+			}
+		}
+		return 0;
+	}
+
+	return (uint32_t)prog;
+}
+
+void SharedGL43Context::_store_cached_program(const std::string &p_key, uint32_t p_program) {
+	if (!_is_shader_cache_enabled() || p_program == 0) {
+		return;
+	}
+
+	GLint bin_len = 0;
+	glGetProgramiv((GLuint)p_program, GL_PROGRAM_BINARY_LENGTH, &bin_len);
+	if (bin_len <= 0) {
+		return;
+	}
+
+	CachedBinary bin;
+	bin.data.resize((size_t)bin_len);
+	GLsizei actual_len = 0;
+	GLenum bin_fmt = 0;
+	((PFN_glGetProgramBinary)fn_get_program_binary)((GLuint)p_program, bin_len, &actual_len, &bin_fmt, bin.data.data());
+	if (actual_len <= 0) {
+		return;
+	}
+	bin.data.resize((size_t)actual_len);
+	bin.format = (uint32_t)bin_fmt;
+
+	{
+		MutexLock lock(cache_mutex);
+		program_binary_cache[p_key] = bin;
+	}
+
+	if (OS::get_singleton() && !OS::get_singleton()->get_user_data_dir().empty()) {
+		DirAccessRef dir = DirAccess::create(DirAccess::ACCESS_USERDATA);
+		if (dir) {
+			if (!dir->dir_exists("user://shader_cache/gl43")) {
+				dir->make_dir_recursive("shader_cache/gl43");
+			}
+			String file_path = "user://shader_cache/gl43/" + String::utf8(p_key.c_str()) + ".bin";
+			FileAccess *f = FileAccess::open(file_path, FileAccess::WRITE);
+			if (f) {
+				f->store_32(GL43_CACHE_MAGIC);
+				f->store_32(GL43_CACHE_VERSION);
+				f->store_32(bin.format);
+				f->store_32((uint32_t)bin.data.size());
+				f->store_buffer(bin.data.data(), (uint64_t)bin.data.size());
+				memdelete(f);
+			}
+		}
+	}
+}
+
+uint32_t SharedGL43Context::link_compute_program_cached(const char *p_cs_src, const char *p_tag, const char *p_label, String *r_raw_error) {
+	if (!p_cs_src) {
+		return 0;
+	}
+	ScopedScope gl43;
+	if (!gl43.is_active()) {
+		return 0;
+	}
+
+	std::string key = _make_cache_key("COMP", p_cs_src, nullptr);
+	uint32_t cached = _try_load_cached_program(key);
+	if (cached != 0) {
+		return cached;
+	}
+
+	GLuint cs = glCreateShader(GL_COMPUTE_SHADER);
+	glShaderSource(cs, 1, &p_cs_src, nullptr);
+	glCompileShader(cs);
+
+	GLint ok = 0;
+	glGetShaderiv(cs, GL_COMPILE_STATUS, &ok);
+	if (!ok) {
+		char log_buf[4096];
+		glGetShaderInfoLog(cs, sizeof(log_buf), nullptr, log_buf);
+		glDeleteShader(cs);
+		String raw = String::utf8(log_buf).strip_edges();
+		if (r_raw_error) {
+			*r_raw_error = raw;
+		} else {
+			ERR_PRINT(String(p_tag) + " " + p_label + " shader compile error:\n" + raw);
+		}
+		return 0;
+	}
+
+	GLuint prog = glCreateProgram();
+	glAttachShader(prog, cs);
+	if (_is_shader_cache_enabled()) {
+		((PFN_glProgramParameteri)fn_program_parameter_i)(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+	}
+	glLinkProgram(prog);
+	glDeleteShader(cs);
+
+	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log_buf[4096];
+		glGetProgramInfoLog(prog, sizeof(log_buf), nullptr, log_buf);
+		glDeleteProgram(prog);
+		String raw = String::utf8(log_buf).strip_edges();
+		if (r_raw_error) {
+			*r_raw_error = raw;
+		} else {
+			ERR_PRINT(String(p_tag) + " " + p_label + " link error:\n" + raw);
+		}
+		return 0;
+	}
+
+	_store_cached_program(key, (uint32_t)prog);
+	return (uint32_t)prog;
+}
+
+uint32_t SharedGL43Context::link_vf_program_cached(const char *p_vs_src, const char *p_fs_src, const char *p_tag, const char *p_label, String *r_raw_error) {
+	if (!p_vs_src || !p_fs_src) {
+		return 0;
+	}
+	ScopedScope gl43;
+	if (!gl43.is_active()) {
+		return 0;
+	}
+
+	std::string key = _make_cache_key("VF", p_vs_src, p_fs_src);
+	uint32_t cached = _try_load_cached_program(key);
+	if (cached != 0) {
+		return cached;
+	}
+
+	auto compile_stage = [&](GLenum p_type, const char *p_src, const char *p_stage_name) -> GLuint {
+		GLuint s = glCreateShader(p_type);
+		glShaderSource(s, 1, &p_src, nullptr);
+		glCompileShader(s);
+		GLint ok = 0;
+		glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+		if (!ok) {
+			char log_buf[4096];
+			glGetShaderInfoLog(s, sizeof(log_buf), nullptr, log_buf);
+			glDeleteShader(s);
+			String raw = String::utf8(log_buf).strip_edges();
+			if (r_raw_error) {
+				*r_raw_error = raw;
+			} else {
+				ERR_PRINT(String(p_tag) + " " + p_label + " " + p_stage_name + " compile error:\n" + raw);
+			}
+			return 0;
+		}
+		return s;
+	};
+
+	GLuint vs = compile_stage(GL_VERTEX_SHADER, p_vs_src, "vertex");
+	GLuint fs = compile_stage(GL_FRAGMENT_SHADER, p_fs_src, "fragment");
+	if (!vs || !fs) {
+		if (vs) glDeleteShader(vs);
+		if (fs) glDeleteShader(fs);
+		return 0;
+	}
+
+	GLuint prog = glCreateProgram();
+	glAttachShader(prog, vs);
+	glAttachShader(prog, fs);
+	if (_is_shader_cache_enabled()) {
+		((PFN_glProgramParameteri)fn_program_parameter_i)(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+	}
+	glLinkProgram(prog);
+	glDeleteShader(vs);
+	glDeleteShader(fs);
+
+	GLint ok = 0;
+	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log_buf[4096];
+		glGetProgramInfoLog(prog, sizeof(log_buf), nullptr, log_buf);
+		glDeleteProgram(prog);
+		String raw = String::utf8(log_buf).strip_edges();
+		if (r_raw_error) {
+			*r_raw_error = raw;
+		} else {
+			ERR_PRINT(String(p_tag) + " " + p_label + " link error:\n" + raw);
+		}
+		return 0;
+	}
+
+	_store_cached_program(key, (uint32_t)prog);
+	return (uint32_t)prog;
+}
+
+uint32_t SharedGL43Context::link_graphics_program_cached(const char *p_vs_src, const char *p_tcs_src, const char *p_tes_src, const char *p_gs_src, const char *p_fs_src, const char *p_tag, const char *p_label, String *r_raw_error, int *r_failed_stage, const Vector<String> *p_tf_varyings) {
+	if (r_failed_stage) {
+		*r_failed_stage = -1;
+	}
+	if (!p_vs_src || !p_fs_src) {
+		return 0;
+	}
+	ScopedScope gl43;
+	if (!gl43.is_active()) {
+		return 0;
+	}
+
+	String tf_key;
+	if (p_tf_varyings && !p_tf_varyings->empty()) {
+		for (int i = 0; i < p_tf_varyings->size(); i++) {
+			tf_key += (*p_tf_varyings)[i] + ";";
+		}
+	}
+
+	String combined_pre = String::utf8(p_vs_src) +
+			"\n--TCS--\n" + String::utf8(p_tcs_src ? p_tcs_src : "") +
+			"\n--TES--\n" + String::utf8(p_tes_src ? p_tes_src : "") +
+			"\n--GS--\n" + String::utf8(p_gs_src ? p_gs_src : "") +
+			"\n--TF--\n" + tf_key;
+	CharString pre_utf8 = combined_pre.utf8();
+	std::string key = _make_cache_key("GFX43", pre_utf8.get_data(), p_fs_src);
+	uint32_t cached = _try_load_cached_program(key);
+	if (cached != 0) {
+		return cached;
+	}
+
+	auto compile_stage = [&](GLenum p_type, const char *p_src, const char *p_stage_name, int p_stage_idx) -> GLuint {
+		GLuint s = glCreateShader(p_type);
+		glShaderSource(s, 1, &p_src, nullptr);
+		glCompileShader(s);
+		GLint ok = 0;
+		glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+		if (!ok) {
+			char log_buf[4096];
+			glGetShaderInfoLog(s, sizeof(log_buf), nullptr, log_buf);
+			glDeleteShader(s);
+			String raw = String::utf8(log_buf).strip_edges();
+			if (r_failed_stage) {
+				*r_failed_stage = p_stage_idx;
+			}
+			if (r_raw_error) {
+				*r_raw_error = raw;
+			} else {
+				ERR_PRINT(String(p_tag) + " " + p_label + " " + p_stage_name + " compile error:\n" + raw);
+			}
+			return 0;
+		}
+		return s;
+	};
+
+	GLuint vs = compile_stage(GL_VERTEX_SHADER, p_vs_src, "vertex", 0);
+	GLuint tcs = (vs && p_tcs_src && p_tcs_src[0]) ? compile_stage(GL_TESS_CONTROL_SHADER, p_tcs_src, "tess_control", 1) : 0;
+	GLuint tes = (vs && (!p_tcs_src || tcs) && p_tes_src && p_tes_src[0]) ? compile_stage(GL_TESS_EVALUATION_SHADER, p_tes_src, "tess_eval", 2) : 0;
+	GLuint gs = (vs && (!p_tcs_src || tcs) && (!p_tes_src || tes) && p_gs_src && p_gs_src[0]) ? compile_stage(GL_GEOMETRY_SHADER, p_gs_src, "geometry", 3) : 0;
+	GLuint fs = (vs && (!p_tcs_src || tcs) && (!p_tes_src || tes) && (!p_gs_src || gs)) ? compile_stage(GL_FRAGMENT_SHADER, p_fs_src, "fragment", 4) : 0;
+
+	if (!vs || (p_tcs_src && p_tcs_src[0] && !tcs) || (p_tes_src && p_tes_src[0] && !tes) || (p_gs_src && p_gs_src[0] && !gs) || !fs) {
+		if (vs) glDeleteShader(vs);
+		if (tcs) glDeleteShader(tcs);
+		if (tes) glDeleteShader(tes);
+		if (gs) glDeleteShader(gs);
+		if (fs) glDeleteShader(fs);
+		return 0;
+	}
+
+	GLuint prog = glCreateProgram();
+	glAttachShader(prog, vs);
+	if (tcs) glAttachShader(prog, tcs);
+	if (tes) glAttachShader(prog, tes);
+	if (gs) glAttachShader(prog, gs);
+	glAttachShader(prog, fs);
+	if (p_tf_varyings && !p_tf_varyings->empty()) {
+		Vector<CharString> utf8_names;
+		Vector<const char *> ptrs;
+		utf8_names.resize(p_tf_varyings->size());
+		ptrs.resize(p_tf_varyings->size());
+		for (int i = 0; i < p_tf_varyings->size(); i++) {
+			utf8_names.write[i] = (*p_tf_varyings)[i].utf8();
+			ptrs.write[i] = utf8_names[i].get_data();
+		}
+		glTransformFeedbackVaryings(prog, ptrs.size(), ptrs.ptr(), GL_INTERLEAVED_ATTRIBS);
+	}
+	if (_is_shader_cache_enabled()) {
+		((PFN_glProgramParameteri)fn_program_parameter_i)(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+	}
+	glLinkProgram(prog);
+	glDeleteShader(vs);
+	if (tcs) glDeleteShader(tcs);
+	if (tes) glDeleteShader(tes);
+	if (gs) glDeleteShader(gs);
+	glDeleteShader(fs);
+
+	GLint ok = 0;
+	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log_buf[4096];
+		glGetProgramInfoLog(prog, sizeof(log_buf), nullptr, log_buf);
+		glDeleteProgram(prog);
+		String raw = String::utf8(log_buf).strip_edges();
+		if (r_failed_stage) {
+			*r_failed_stage = 5;
+		}
+		if (r_raw_error) {
+			*r_raw_error = raw;
+		} else {
+			ERR_PRINT(String(p_tag) + " " + p_label + " link error:\n" + raw);
+		}
+		return 0;
+	}
+
+	_store_cached_program(key, (uint32_t)prog);
+	return (uint32_t)prog;
+}
+
+void SharedGL43Context::clear_shader_cache() {
+	{
+		MutexLock lock(cache_mutex);
+		program_binary_cache.clear();
+	}
+	if (OS::get_singleton() && !OS::get_singleton()->get_user_data_dir().empty()) {
+		DirAccessRef dir = DirAccess::open("user://shader_cache/gl43");
+		if (dir) {
+			dir->list_dir_begin();
+			String fn = dir->get_next();
+			while (!fn.empty()) {
+				if (!dir->current_is_dir() && fn.ends_with(".bin")) {
+					dir->remove(fn);
+				}
+				fn = dir->get_next();
+			}
+			dir->list_dir_end();
+		}
 	}
 }

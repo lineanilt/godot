@@ -90,23 +90,45 @@ uniform sampler2D source_dof_original; //texunit:2
 
 #endif
 
-#ifdef GLOW_FIRST_PASS
-
+#if defined(GLOW_FIRST_PASS) || defined(LENS_FLARE_THRESHOLD)
 uniform float exposure;
-uniform float white;
-uniform highp float luminance_cap;
 
 #ifdef GLOW_USE_AUTO_EXPOSURE
-
 uniform highp sampler2D source_auto_exposure; //texunit:1
 uniform highp float auto_exposure_grey;
-
+#endif
 #endif
 
+#ifdef GLOW_FIRST_PASS
+uniform float white;
+uniform highp float luminance_cap;
 uniform float glow_bloom;
 uniform float glow_hdr_threshold;
 uniform float glow_hdr_scale;
+#endif
 
+#ifdef LENS_FLARE_THRESHOLD
+uniform float lens_flare_threshold_value;
+#endif
+
+#ifdef LENS_FLARE_GENERATE
+uniform int lens_flare_ghosts;
+uniform float lens_flare_dispersal;
+uniform float lens_flare_halo_width;
+uniform float lens_flare_halo_intensity;
+uniform float lens_flare_chromatic;
+#endif
+
+#if defined(GLOW_STREAKS_PASS0) || defined(GLOW_STREAKS_PASS1)
+uniform vec2 glow_streak_dir;
+uniform float glow_streak_atten;
+#ifdef GLOW_STREAKS_PASS0
+uniform float glow_streak_threshold;
+#endif
+#ifdef GLOW_STREAKS_PASS1
+uniform float glow_streak_chromatic;
+uniform float glow_streak_axes;
+#endif
 #endif
 
 uniform float camera_z_far;
@@ -306,6 +328,176 @@ void main() {
 #ifdef SIMPLE_COPY
 	vec4 color = textureLod(source_color, uv_interp, 0.0);
 	frag_color = color;
+#endif
+
+#ifdef GLOW_STREAKS_PASS0
+	vec3 accum = vec3(0.0);
+	float w_sum = 0.0;
+	float w = 1.0;
+	vec2 step_uv = glow_streak_dir * pixel_size;
+	vec2 edge_margin = max(vec2(0.02), vec2(0.10) * vec2(pixel_size.x / max(pixel_size.y, 1e-5), 1.0));
+	vec2 inv_edge_max = vec2(1.0) - edge_margin;
+
+	for (int s = 0; s < 8; s++) {
+		vec2 suv = uv_interp + step_uv * float(s);
+		vec2 eg = smoothstep(vec2(0.0), edge_margin, suv) * smoothstep(vec2(1.0), inv_edge_max, suv);
+		float fg = eg.x * eg.y;
+		fg *= fg;
+
+		if (fg > 0.0001) {
+			vec3 c = textureLod(source_color, suv, lod).rgb * fg;
+			if (glow_streak_threshold > 0.001) {
+				float lum = max(c.r, max(c.g, c.b));
+				c *= max(lum - glow_streak_threshold, 0.0) / max(lum, 0.0001);
+			}
+			accum += c * w;
+		}
+		w_sum += w;
+		w *= glow_streak_atten;
+	}
+
+	frag_color = vec4(accum / max(w_sum, 0.0001), 1.0);
+#endif
+
+#ifdef GLOW_STREAKS_PASS1
+	vec3 accum = vec3(0.0);
+	float atten8 = pow(glow_streak_atten, 8.0);
+	float w_sum = 0.0;
+	float w = 1.0;
+	vec2 step_uv = glow_streak_dir * pixel_size;
+
+	for (int s = 0; s < 8; s++) {
+		vec2 suv = uv_interp + step_uv * float(s);
+		if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+			float t = float(s) / 7.0;
+			vec3 chroma = mix(vec3(1.0), 0.75 + 0.5 * cos(vec3(0.0, 2.094, 4.188) + t * 4.5), glow_streak_chromatic * t);
+			accum += textureLod(source_color, suv, 0.0).rgb * (w * chroma);
+		}
+		w_sum += w;
+		w *= atten8;
+	}
+
+	frag_color = vec4(accum / max(w_sum * glow_streak_axes, 0.0001), 1.0);
+#endif
+
+#ifdef LENS_FLARE_THRESHOLD
+	vec2 q_ofs = pixel_size * 0.25;
+	vec3 col = (
+			textureLod(source_color, uv_interp + vec2(-q_ofs.x, -q_ofs.y), 0.0).rgb +
+			textureLod(source_color, uv_interp + vec2(q_ofs.x, -q_ofs.y), 0.0).rgb +
+			textureLod(source_color, uv_interp + vec2(-q_ofs.x, q_ofs.y), 0.0).rgb +
+			textureLod(source_color, uv_interp + vec2(q_ofs.x, q_ofs.y), 0.0).rgb) * 0.25;
+
+#ifdef GLOW_USE_AUTO_EXPOSURE
+	col /= texelFetch(source_auto_exposure, ivec2(0, 0), 0).r / auto_exposure_grey;
+#endif
+	col *= exposure;
+
+	float lum = max(col.r, max(col.g, col.b));
+	float knee = max(0.1, lens_flare_threshold_value * 0.5);
+	float soft = clamp(lum - lens_flare_threshold_value + knee, 0.0, 2.0 * knee);
+	soft = (soft * soft) / (4.0 * knee + 0.0001);
+	float contrib = max(soft, max(lum - lens_flare_threshold_value, 0.0)) / max(lum, 0.0001);
+	col = min(col * contrib, vec3(16.0));
+
+	vec2 aspect_vec = vec2(pixel_size.x / max(pixel_size.y, 1e-5), 1.0);
+	vec2 edge_margin = max(vec2(0.02), vec2(0.08) * aspect_vec);
+	vec2 eg = smoothstep(vec2(0.0), edge_margin, uv_interp) * smoothstep(vec2(1.0), vec2(1.0) - edge_margin, uv_interp);
+	float fg = eg.x * eg.y;
+	col *= fg * fg;
+
+	frag_color = vec4(col, 1.0);
+#endif
+
+#ifdef LENS_FLARE_BLUR
+	vec2 b = pixel_size * 1.35;
+	vec3 col = textureLod(source_color, uv_interp, 0.0).rgb * 4.0;
+	col += (textureLod(source_color, uv_interp + vec2(b.x, 0.0), 0.0).rgb +
+			textureLod(source_color, uv_interp - vec2(b.x, 0.0), 0.0).rgb +
+			textureLod(source_color, uv_interp + vec2(0.0, b.y), 0.0).rgb +
+			textureLod(source_color, uv_interp - vec2(0.0, b.y), 0.0).rgb) * 2.0;
+	col += textureLod(source_color, uv_interp + vec2(b.x, b.y), 0.0).rgb +
+			textureLod(source_color, uv_interp + vec2(-b.x, b.y), 0.0).rgb +
+			textureLod(source_color, uv_interp + vec2(b.x, -b.y), 0.0).rgb +
+			textureLod(source_color, uv_interp + vec2(-b.x, -b.y), 0.0).rgb;
+	frag_color = vec4(col * (1.0 / 16.0), 1.0);
+#endif
+
+#ifdef LENS_FLARE_GENERATE
+	vec2 flipped_uv = vec2(1.0) - uv_interp;
+	vec2 to_center = vec2(0.5) - flipped_uv;
+	vec2 inv_aspect = vec2(pixel_size.x / max(pixel_size.y, 1e-5), 1.0);
+	vec2 edge_margin = max(vec2(0.02), vec2(0.08) * inv_aspect);
+	vec2 inv_edge_max = vec2(1.0) - edge_margin;
+
+	vec3 accum = vec3(0.0);
+
+	// Chromatic Ghosts
+	if (lens_flare_ghosts > 0) {
+		vec2 ghost_vec = to_center * lens_flare_dispersal;
+		vec2 dir_n = normalize(ghost_vec + vec2(1e-5)) * pixel_size * (10.0 * lens_flare_chromatic);
+
+		for (int i = 0; i < 8; i++) {
+			if (i >= lens_flare_ghosts) {
+				break;
+			}
+			vec2 suv = flipped_uv + ghost_vec * float(i);
+			vec2 eg = smoothstep(vec2(0.0), edge_margin, suv) * smoothstep(vec2(1.0), inv_edge_max, suv);
+			float fg = eg.x * eg.y;
+
+			if (fg > 0.0001) {
+				vec2 d_sq = vec2((0.5 - suv.x) / inv_aspect.x, 0.5 - suv.y);
+				float d = length(d_sq) * 1.4142;
+				float weight = pow(max(0.0, 1.0 - d), 4.0) * fg;
+
+				if (weight > 0.0001) {
+					vec3 c;
+					if (lens_flare_chromatic > 0.001) {
+						c.r = textureLod(source_color, suv + dir_n, 0.0).r;
+						c.g = textureLod(source_color, suv, 0.0).g;
+						c.b = textureLod(source_color, suv - dir_n, 0.0).b;
+					} else {
+						c = textureLod(source_color, suv, 0.0).rgb;
+					}
+					float phase = float(i) * 1.2 + d * 2.5;
+					vec3 prism = mix(vec3(1.0), 0.7 + 0.4 * cos(vec3(0.0, 2.094, 4.188) + phase), clamp(lens_flare_chromatic, 0.0, 1.0) * 0.65);
+					accum += c * (weight * prism);
+				}
+			}
+		}
+		accum /= max(1.0, float(lens_flare_ghosts) * 0.45);
+	}
+
+	// Aspect-corrected Chromatic Halo
+	if (lens_flare_halo_intensity > 0.001 && lens_flare_halo_width > 0.001) {
+		vec2 to_c_sq = vec2(to_center.x / inv_aspect.x, to_center.y);
+		vec2 halo_dir_sq = normalize(to_c_sq + vec2(1e-5));
+		vec2 halo_ofs = vec2(halo_dir_sq.x * inv_aspect.x, halo_dir_sq.y) * lens_flare_halo_width;
+		vec2 halo_uv = flipped_uv + halo_ofs;
+
+		vec2 eg = smoothstep(vec2(0.0), edge_margin, halo_uv) * smoothstep(vec2(1.0), inv_edge_max, halo_uv);
+		float fg = eg.x * eg.y;
+
+		if (fg > 0.0001) {
+			float hw_d = length(vec2((0.5 - halo_uv.x) / inv_aspect.x, 0.5 - halo_uv.y));
+			float halo_weight = pow(max(0.0, 1.0 - hw_d * 2.0), 5.0) * fg;
+
+			if (halo_weight > 0.0001) {
+				vec3 hc;
+				if (lens_flare_chromatic > 0.001) {
+					vec2 chr_ofs = vec2(halo_dir_sq.x * inv_aspect.x, halo_dir_sq.y) * (0.025 * lens_flare_chromatic);
+					hc.r = textureLod(source_color, halo_uv + chr_ofs, 0.0).r;
+					hc.g = textureLod(source_color, halo_uv, 0.0).g;
+					hc.b = textureLod(source_color, halo_uv - chr_ofs, 0.0).b;
+				} else {
+					hc = textureLod(source_color, halo_uv, 0.0).rgb;
+				}
+				accum += hc * (halo_weight * lens_flare_halo_intensity);
+			}
+		}
+	}
+
+	frag_color = vec4(accum, 1.0);
 #endif
 
 #ifdef SSAO_MERGE

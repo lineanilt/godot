@@ -32,6 +32,7 @@
 #define RASTERIZER_SCENE_GLES3_H
 
 /* Must come before shaders or the Windows build fails... */
+#include "drivers/gles3/gl43_rt_shadows.h"
 #include "rasterizer_storage_gles3.h"
 
 #include "drivers/gles3/shaders/cube_to_dp.glsl.gen.h"
@@ -53,6 +54,7 @@ public:
 		SHADOW_FILTER_PCF5,
 		SHADOW_FILTER_PCF13,
 		SHADOW_FILTER_PCF25,
+		SHADOW_FILTER_PCSS,
 	};
 
 	ShadowFilterMode shadow_filter_mode;
@@ -279,6 +281,20 @@ public:
 	int shadow_dither_mode;
 	bool shadow_temporal_dither;
 
+	bool rts_active_for_scene = false;
+	bool rts_has_dir_light = false;
+	int rts_traced_dir_index = -1;
+	GL43RTShadows::LightSpec rts_dir_light;
+	std::vector<GL43RTShadows::LightSpec> rts_local_lights;
+	GL43RTShadows::TraceResult rts_result;
+	Transform rts_cam_transform;
+	CameraMatrix rts_cam_projection;
+
+	virtual bool is_rt_shadows_active() const { return GL43RTShadows::get_singleton()->is_ready(); }
+	void _run_rts_pass_and_bind(bool p_dir_only = false);
+
+	void _configure_shadow_depth_texture(GLuint p_depth_tex, GLenum p_compare_func = GL_LESS);
+	void _update_shadow_map_filter_modes();
 	void directional_shadow_create();
 	RID shadow_atlas_create();
 	void shadow_atlas_set_size(RID p_atlas, int p_size, bool p_16_bits = true);
@@ -294,6 +310,20 @@ public:
 		bool use_16_bits = true;
 		int current_light = 0;
 	} directional_shadow;
+
+	struct GlowStreakScratch {
+		GLuint fbo = 0;
+		GLuint color = 0;
+		int width = 0;
+		int height = 0;
+	} glow_streak_scratch;
+
+	struct LensFlareBuffers {
+		GLuint fbo[2] = { 0, 0 };
+		GLuint color[2] = { 0, 0 };
+		int width = 0;
+		int height = 0;
+	} lens_flare_buffers;
 
 	int max_projector_lights;
 	int projector_base_size;
@@ -395,6 +425,7 @@ public:
 	/* ENVIRONMENT API */
 
 	struct Environment : public RID_Data {
+		uint32_t self_id;
 		VS::EnvironmentBG bg_mode;
 
 		RID sky;
@@ -498,6 +529,7 @@ public:
 		float fog_height_curve;
 
 		Environment() :
+				self_id(0),
 				bg_mode(VS::ENV_BG_CLEAR_COLOR),
 				sky_custom_fov(0.0),
 				bg_energy(1.0),

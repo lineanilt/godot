@@ -4,15 +4,39 @@
 #include "core/engine.h"
 #include "core/math/math_funcs.h"
 #include "core/os/os.h"
+#include "core/project_settings.h"
 #include "drivers/gles3/rasterizer_storage_gles3.h"
 #include "drivers/gles3/shared_gl43_context.h"
 #include "scene/3d/camera.h"
+#include "scene/gui/viewport_container.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
 #include "servers/visual/visual_server_globals.h"
-#include "servers/visual/visual_server_viewport.h"
 #include "servers/visual_server.h"
 
+#ifdef TOOLS_ENABLED
+#include "editor/editor_node.h"
+#include "editor/plugins/spatial_editor_plugin.h"
+#endif
+
+#ifndef GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+#define GL_SHADER_IMAGE_ACCESS_BARRIER_BIT 0x00000020
+#endif
+#ifndef GL_TEXTURE_FETCH_BARRIER_BIT
+#define GL_TEXTURE_FETCH_BARRIER_BIT 0x00000008
+#endif
+#ifndef GL_READ_ONLY
+#define GL_READ_ONLY 0x88B8
+#endif
+#ifndef GL_WRITE_ONLY
+#define GL_WRITE_ONLY 0x88B9
+#endif
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
+#endif
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
 #ifndef GL_FRAMEBUFFER_SRGB
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
 #endif
@@ -24,206 +48,6 @@
 #endif
 
 namespace {
-
-static const char *TAA_COMPOSITE_FRAG_GLSL = R"GLSL(
-#version 430 core
-in vec2 vUv;
-layout (location = 0) out vec4 outColor;
-
-uniform sampler2D uSceneTex;
-uniform sampler2D uHistoryTex;
-uniform sampler2D uVelocityTex;
-uniform float uHistoryValid;
-uniform float uHistoryBlend;
-uniform float uMotionRejection;
-uniform float uVarianceGamma;
-uniform float uSharpenIntensity;
-uniform int uCatmullRom;
-uniform int uVarianceClipping;
-uniform vec2 uJitterPx;
-uniform vec2 uPixelSize;
-uniform int uDebugMode;
-
-vec3 rgbToYCoCg(vec3 c) {
-	return vec3(
-		 0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
-		 0.5  * c.r - 0.5 * c.b,
-		-0.25 * c.r + 0.5 * c.g - 0.25 * c.b
-	);
-}
-
-vec3 ycocgToRgb(vec3 c) {
-	float tmp = c.x - c.z;
-	return max(vec3(tmp + c.y, c.x + c.z, tmp - c.y), vec3(0.0));
-}
-
-float karisWeight(vec3 lin) {
-	float luma = dot(lin, vec3(0.2126, 0.7152, 0.0722));
-	return 1.0 / (1.0 + max(luma, 0.0));
-}
-
-vec3 clipAABB(vec3 aabbMin, vec3 aabbMax, vec3 history) {
-	vec3 pClip = 0.5 * (aabbMax + aabbMin);
-	vec3 eClip = 0.5 * (aabbMax - aabbMin) + 1e-5;
-	vec3 vClip = history - pClip;
-	vec3 aUnit = abs(vClip / eClip);
-	float maUnit = max(aUnit.x, max(aUnit.y, aUnit.z));
-	if (maUnit > 1.0) {
-		return pClip + vClip / maUnit;
-	}
-	return history;
-}
-
-vec3 sampleHistoryCatmullRom(sampler2D tex, vec2 uv) {
-	vec2 texSize = vec2(textureSize(tex, 0));
-	vec2 invTexSize = 1.0 / max(texSize, vec2(1.0));
-	vec2 samplePos = uv * texSize;
-	vec2 tc1 = floor(samplePos - 0.5) + 0.5;
-	vec2 f = samplePos - tc1;
-	vec2 f2 = f * f;
-	vec2 f3 = f2 * f;
-
-	vec2 w0 = f2 - 0.5 * (f3 + f);
-	vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
-	vec2 w3 = 0.5 * (f3 - f2);
-	vec2 w2 = 1.0 - w0 - w1 - w3;
-
-	vec2 w12 = w1 + w2;
-	vec2 tc0 = (tc1 - 1.0) * invTexSize;
-	vec2 tc3 = (tc1 + 2.0) * invTexSize;
-	vec2 tc12 = (tc1 + w2 / max(w12, vec2(1e-5))) * invTexSize;
-
-	vec3 res =
-		textureLod(tex, vec2(tc12.x, tc0.y), 0.0).rgb * (w12.x * w0.y) +
-		textureLod(tex, vec2(tc0.x, tc12.y), 0.0).rgb * (w0.x * w12.y) +
-		textureLod(tex, vec2(tc12.x, tc12.y), 0.0).rgb * (w12.x * w12.y) +
-		textureLod(tex, vec2(tc3.x, tc12.y), 0.0).rgb * (w3.x * w12.y) +
-		textureLod(tex, vec2(tc12.x, tc3.y), 0.0).rgb * (w12.x * w3.y);
-
-	float wSum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-	return max(res / max(wSum, 1e-5), vec3(0.0));
-}
-
-vec2 findClosestVelocity(vec2 uv, out float outSpeedPx) {
-	vec2 velTexel = 1.0 / max(vec2(textureSize(uVelocityTex, 0)), vec2(1.0));
-	float bestZ = 1e20;
-	vec2 bestVel = vec2(0.0);
-	outSpeedPx = 0.0;
-
-	for (int dy = -1; dy <= 1; dy++) {
-		for (int dx = -1; dx <= 1; dx++) {
-			vec2 suv = clamp(uv + vec2(float(dx), float(dy)) * velTexel, vec2(0.0), vec2(1.0));
-			vec4 v = textureLod(uVelocityTex, suv, 0.0);
-			if (v.b < bestZ) {
-				bestZ = v.b;
-				bestVel = v.rg;
-				outSpeedPx = v.a;
-			}
-		}
-	}
-	return bestVel;
-}
-
-void main() {
-	float speedPx = 0.0;
-	vec2 velUV = findClosestVelocity(vUv, speedPx);
-
-	if (uDebugMode == 1) {
-		outColor = vec4(abs(velUV) * 25.0, 0.0, 1.0);
-		return;
-	}
-	if (uDebugMode == 2) {
-		outColor = vec4(abs(uJitterPx) + 0.25, 0.0, 1.0);
-		return;
-	}
-
-	vec4 curSample = textureLod(uSceneTex, vUv, 0.0);
-	vec3 curLin = max(curSample.rgb, vec3(0.0));
-
-	if (uHistoryValid < 0.5) {
-		outColor = curSample;
-		return;
-	}
-
-	vec3 m1 = vec3(0.0);
-	vec3 m2 = vec3(0.0);
-	vec3 nMin = vec3(1e10);
-	vec3 nMax = vec3(-1e10);
-
-	vec3 cN = curLin;
-	vec3 cS = curLin;
-	vec3 cE = curLin;
-	vec3 cW = curLin;
-
-	for (int dy = -1; dy <= 1; dy++) {
-		for (int dx = -1; dx <= 1; dx++) {
-			vec2 suv = clamp(vUv + vec2(float(dx), float(dy)) * uPixelSize, vec2(0.0005), vec2(0.9995));
-			vec3 sLin = max(textureLod(uSceneTex, suv, 0.0).rgb, vec3(0.0));
-			vec3 sYC = rgbToYCoCg(sLin);
-
-			m1 += sYC;
-			m2 += sYC * sYC;
-			nMin = min(nMin, sYC);
-			nMax = max(nMax, sYC);
-
-			if (dx == 0 && dy == -1) cN = sLin;
-			else if (dx == 0 && dy == 1) cS = sLin;
-			else if (dx == 1 && dy == 0) cE = sLin;
-			else if (dx == -1 && dy == 0) cW = sLin;
-		}
-	}
-
-	vec2 prevUV = vUv - velUV;
-	bool onScreen = (prevUV.x >= 0.0 && prevUV.x <= 1.0 && prevUV.y >= 0.0 && prevUV.y <= 1.0);
-
-	vec3 resolvedLin = curLin;
-	float wasClipped = 0.0;
-
-	if (onScreen) {
-		vec3 histLin = (uCatmullRom != 0)
-			? sampleHistoryCatmullRom(uHistoryTex, prevUV)
-			: max(textureLod(uHistoryTex, prevUV, 0.0).rgb, vec3(0.0));
-		vec3 histYC = rgbToYCoCg(histLin);
-
-		vec3 boxMin = nMin;
-		vec3 boxMax = nMax;
-		if (uVarianceClipping != 0) {
-			vec3 mean = m1 / 9.0;
-			vec3 stddev = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
-			boxMin = max(nMin, mean - stddev * uVarianceGamma);
-			boxMax = min(nMax, mean + stddev * uVarianceGamma);
-		}
-
-		vec3 clippedYC = clipAABB(boxMin, boxMax, histYC);
-		wasClipped = clamp(length(clippedYC - histYC) * 4.0, 0.0, 1.0);
-
-		float wHist = clamp(uHistoryBlend, 0.0, 0.97);
-		wHist *= 1.0 - clamp((speedPx / 24.0) * uMotionRejection, 0.0, 0.65);
-
-		vec3 clippedLin = ycocgToRgb(clippedYC);
-		float kwCur = karisWeight(curLin);
-		float kwHist = karisWeight(clippedLin);
-		float aCur = (1.0 - wHist) * kwCur;
-		float aHist = wHist * kwHist;
-		resolvedLin = (curLin * aCur + clippedLin * aHist) / max(aCur + aHist, 1e-5);
-	}
-
-	if (uSharpenIntensity > 0.001) {
-		vec3 minRing = min(min(cN, cS), min(cE, cW));
-		vec3 maxRing = max(max(cN, cS), max(cE, cW));
-		vec3 avgRing = (cN + cS + cE + cW) * 0.25;
-		vec3 sharp = resolvedLin + (resolvedLin - avgRing) * (uSharpenIntensity * 1.25);
-		resolvedLin = clamp(sharp, min(resolvedLin, minRing), max(resolvedLin, maxRing));
-	}
-
-	if (uDebugMode == 3) {
-		vec3 diff = abs(resolvedLin - curLin) * 6.0;
-		outColor = vec4(clamp(diff + vec3(wasClipped * 0.35, 0.0, 0.0), 0.0, 1.0), 1.0);
-	} else {
-		outColor = vec4(max(resolvedLin, vec3(0.0)), curSample.a);
-	}
-}
-)GLSL";
 
 static float halton_seq(int p_index, int p_base) {
 	float f = 1.0f;
@@ -237,146 +61,141 @@ static float halton_seq(int p_index, int p_base) {
 	return r;
 }
 
+static void find_all_active_viewports(std::vector<std::pair<Viewport *, Camera *>> &r_out) {
+	r_out.clear();
+	SceneTree *tree = SceneTree::get_singleton();
+	if (!tree || !tree->get_root()) {
+		return;
+	}
+
+	bool in_editor = Engine::get_singleton()->is_editor_hint();
+	Node *edited_scene = nullptr;
+	Viewport *scene_root_vp = nullptr;
+#ifdef TOOLS_ENABLED
+	if (in_editor && EditorNode::get_singleton()) {
+		edited_scene = EditorNode::get_singleton()->get_edited_scene();
+		scene_root_vp = EditorNode::get_singleton()->get_scene_root();
+	}
+#endif
+
+	struct VpFinder {
+		static void visit(Node *p_node, Viewport *p_scene_root, Node *p_edited_root, bool p_editor, std::vector<std::pair<Viewport *, Camera *>> &out) {
+			if (Viewport *v = Object::cast_to<Viewport>(p_node)) {
+				if (v->get_camera() != nullptr && GL43EffectHelpers::viewport_renders_effects(v) && v->get_update_mode() != Viewport::UPDATE_ONCE) {
+					Size2 sz = v->get_size();
+					if (p_editor) {
+						ViewportContainer *vc = Object::cast_to<ViewportContainer>(v->get_parent());
+						bool is_editor_vp = false;
+						bool is_scene_sub_vp = false;
+#ifdef TOOLS_ENABLED
+						for (Node *p = vc ? vc->get_parent() : nullptr; p; p = p->get_parent()) {
+							if (Object::cast_to<SpatialEditorViewport>(p)) {
+								is_editor_vp = true;
+								break;
+							}
+						}
+						if (!is_editor_vp && v != p_scene_root && p_edited_root && (v == p_edited_root || p_edited_root->is_a_parent_of(v))) {
+							is_scene_sub_vp = true;
+						}
+#endif
+						if ((is_editor_vp && vc && vc->is_visible_in_tree() && sz.x >= 16 && sz.y >= 16) ||
+								(is_scene_sub_vp && v->get_update_mode() != Viewport::UPDATE_DISABLED && sz.x >= 4 && sz.y >= 4)) {
+							out.push_back({ v, v->get_camera() });
+						}
+					} else {
+						if (v->get_update_mode() != Viewport::UPDATE_DISABLED && sz.x >= 4 && sz.y >= 4) {
+							out.push_back({ v, v->get_camera() });
+						}
+					}
+				}
+			}
+			for (int i = 0; i < p_node->get_child_count(); i++) {
+				visit(p_node->get_child(i), p_scene_root, p_edited_root, p_editor, out);
+			}
+		}
+	};
+
+	VpFinder::visit(tree->get_root(), scene_root_vp, edited_scene, in_editor, r_out);
+}
+
 } // namespace
 
+TAA *TAA::singleton = nullptr;
+
 TAA::TAA() {
-	velocity_texture.instance();
-	history_texture.instance();
+	singleton = this;
 }
 
 TAA::~TAA() {
 	_restore_all_camera_jitters();
+	if (idle_connected && SceneTree::get_singleton() && SceneTree::get_singleton()->is_connected("idle_frame", this, "_on_idle_frame")) {
+		SceneTree::get_singleton()->disconnect("idle_frame", this, "_on_idle_frame");
+		idle_connected = false;
+	}
+	if (VisualServer::get_singleton()) {
+		if (VisualServer::get_singleton()->is_connected("frame_pre_draw", this, "_on_frame_pre_draw")) {
+			VisualServer::get_singleton()->disconnect("frame_pre_draw", this, "_on_frame_pre_draw");
+		}
+		if (VisualServer::get_singleton()->is_connected("frame_post_draw", this, "_on_frame_post_draw")) {
+			VisualServer::get_singleton()->disconnect("frame_post_draw", this, "_on_frame_post_draw");
+		}
+	}
 	_unregister_scene_hook();
 	_cleanup_gl_resources();
+	if (singleton == this) {
+		singleton = nullptr;
+	}
+}
+
+void TAA::initialize() {
+	_register_scene_hook();
+	if (VisualServer::get_singleton()) {
+		if (!VisualServer::get_singleton()->is_connected("frame_pre_draw", this, "_on_frame_pre_draw")) {
+			VisualServer::get_singleton()->connect("frame_pre_draw", this, "_on_frame_pre_draw");
+		}
+		if (!VisualServer::get_singleton()->is_connected("frame_post_draw", this, "_on_frame_post_draw")) {
+			VisualServer::get_singleton()->connect("frame_post_draw", this, "_on_frame_post_draw");
+		}
+	}
 }
 
 void TAA::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &TAA::set_enabled);
-	ClassDB::bind_method(D_METHOD("is_enabled"), &TAA::is_enabled);
-
-	ClassDB::bind_method(D_METHOD("set_editor_preview", "preview"), &TAA::set_editor_preview);
-	ClassDB::bind_method(D_METHOD("get_editor_preview"), &TAA::get_editor_preview);
-
-	ClassDB::bind_method(D_METHOD("set_jitter_pattern", "pattern"), &TAA::set_jitter_pattern);
-	ClassDB::bind_method(D_METHOD("get_jitter_pattern"), &TAA::get_jitter_pattern);
-
-	ClassDB::bind_method(D_METHOD("set_jitter_scale", "scale"), &TAA::set_jitter_scale);
-	ClassDB::bind_method(D_METHOD("get_jitter_scale"), &TAA::get_jitter_scale);
-
-	ClassDB::bind_method(D_METHOD("set_history_blend", "blend"), &TAA::set_history_blend);
-	ClassDB::bind_method(D_METHOD("get_history_blend"), &TAA::get_history_blend);
-
-	ClassDB::bind_method(D_METHOD("set_motion_rejection", "rejection"), &TAA::set_motion_rejection);
-	ClassDB::bind_method(D_METHOD("get_motion_rejection"), &TAA::get_motion_rejection);
-
-	ClassDB::bind_method(D_METHOD("set_variance_clipping", "enable"), &TAA::set_variance_clipping);
-	ClassDB::bind_method(D_METHOD("get_variance_clipping"), &TAA::get_variance_clipping);
-
-	ClassDB::bind_method(D_METHOD("set_variance_gamma", "gamma"), &TAA::set_variance_gamma);
-	ClassDB::bind_method(D_METHOD("get_variance_gamma"), &TAA::get_variance_gamma);
-
-	ClassDB::bind_method(D_METHOD("set_catmull_rom_history", "enable"), &TAA::set_catmull_rom_history);
-	ClassDB::bind_method(D_METHOD("get_catmull_rom_history"), &TAA::get_catmull_rom_history);
-
-	ClassDB::bind_method(D_METHOD("set_sharpen_intensity", "intensity"), &TAA::set_sharpen_intensity);
-	ClassDB::bind_method(D_METHOD("get_sharpen_intensity"), &TAA::get_sharpen_intensity);
-
-	ClassDB::bind_method(D_METHOD("set_alpha_scissor_support", "enable"), &TAA::set_alpha_scissor_support);
-	ClassDB::bind_method(D_METHOD("get_alpha_scissor_support"), &TAA::get_alpha_scissor_support);
-
-	ClassDB::bind_method(D_METHOD("set_cull_mask", "mask"), &TAA::set_cull_mask);
-	ClassDB::bind_method(D_METHOD("get_cull_mask"), &TAA::get_cull_mask);
-
-	ClassDB::bind_method(D_METHOD("set_debug_mode", "mode"), &TAA::set_debug_mode);
-	ClassDB::bind_method(D_METHOD("get_debug_mode"), &TAA::get_debug_mode);
-
 	ClassDB::bind_method(D_METHOD("reset_history"), &TAA::reset_history);
-	ClassDB::bind_method(D_METHOD("get_velocity_texture"), &TAA::get_velocity_texture);
-	ClassDB::bind_method(D_METHOD("get_history_texture"), &TAA::get_history_texture);
+	ClassDB::bind_method(D_METHOD("_ensure_idle_connected"), &TAA::_ensure_idle_connected);
+	ClassDB::bind_method(D_METHOD("_on_idle_frame"), &TAA::_on_idle_frame);
 	ClassDB::bind_method(D_METHOD("_on_frame_pre_draw"), &TAA::_on_frame_pre_draw);
 	ClassDB::bind_method(D_METHOD("_on_frame_post_draw"), &TAA::_on_frame_post_draw);
-
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "is_enabled");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "editor_preview"), "set_editor_preview", "get_editor_preview");
-
-	ADD_GROUP("Jitter & Sampling", "");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "jitter_pattern", PROPERTY_HINT_ENUM, "Halton 8,Halton 16,R2 Sequence"), "set_jitter_pattern", "get_jitter_pattern");
-	ADD_PROPERTY(PropertyInfo(Variant::REAL, "jitter_scale", PROPERTY_HINT_RANGE, "0.0,2.0,0.05"), "set_jitter_scale", "get_jitter_scale");
-
-	ADD_GROUP("Resolve & Anti-Ghosting", "");
-	ADD_PROPERTY(PropertyInfo(Variant::REAL, "history_blend", PROPERTY_HINT_RANGE, "0.0,0.97,0.01"), "set_history_blend", "get_history_blend");
-	ADD_PROPERTY(PropertyInfo(Variant::REAL, "motion_rejection", PROPERTY_HINT_RANGE, "0.0,1.0,0.05"), "set_motion_rejection", "get_motion_rejection");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "variance_clipping"), "set_variance_clipping", "get_variance_clipping");
-	ADD_PROPERTY(PropertyInfo(Variant::REAL, "variance_gamma", PROPERTY_HINT_RANGE, "0.5,2.5,0.05"), "set_variance_gamma", "get_variance_gamma");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "catmull_rom_history"), "set_catmull_rom_history", "get_catmull_rom_history");
-	ADD_PROPERTY(PropertyInfo(Variant::REAL, "sharpen_intensity", PROPERTY_HINT_RANGE, "0.0,1.0,0.05"), "set_sharpen_intensity", "get_sharpen_intensity");
-
-	ADD_GROUP("Velocity Pass", "");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "alpha_scissor_support"), "set_alpha_scissor_support", "get_alpha_scissor_support");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "cull_mask", PROPERTY_HINT_LAYERS_3D_RENDER), "set_cull_mask", "get_cull_mask");
-
-	ADD_GROUP("Debug", "");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_mode", PROPERTY_HINT_ENUM, "None,Velocity,Jitter,Clip & Diff"), "set_debug_mode", "get_debug_mode");
-
-	BIND_ENUM_CONSTANT(JITTER_HALTON_8);
-	BIND_ENUM_CONSTANT(JITTER_HALTON_16);
-	BIND_ENUM_CONSTANT(JITTER_R2);
-
-	BIND_ENUM_CONSTANT(DEBUG_NONE);
-	BIND_ENUM_CONSTANT(DEBUG_VELOCITY);
-	BIND_ENUM_CONSTANT(DEBUG_JITTER);
-	BIND_ENUM_CONSTANT(DEBUG_CLIP_DIFF);
 }
 
-void TAA::_validate_property(PropertyInfo &property) const {
-	if (!variance_clipping && property.name == "variance_gamma") {
-		property.usage = PROPERTY_USAGE_NOEDITOR;
+void TAA::_sync_project_settings() {
+	bool new_enabled = GLOBAL_GET_CACHED(bool, "rendering/taa/enabled");
+	bool new_editor_preview = GLOBAL_GET_CACHED(bool, "rendering/taa/editor_preview");
+
+	if (!new_enabled && enabled) {
+		_restore_all_camera_jitters();
+		_detach_all_viewports();
+		reset_history();
 	}
-}
+	enabled = new_enabled;
 
-void TAA::_notification(int p_what) {
-	switch (p_what) {
-		case NOTIFICATION_ENTER_TREE: {
-			_register_scene_hook();
-			set_process(true);
-			set_process_priority(10000);
-			reset_history();
-			if (VisualServer::get_singleton()) {
-				if (!VisualServer::get_singleton()->is_connected("frame_pre_draw", this, "_on_frame_pre_draw")) {
-					VisualServer::get_singleton()->connect("frame_pre_draw", this, "_on_frame_pre_draw");
-				}
-				if (!VisualServer::get_singleton()->is_connected("frame_post_draw", this, "_on_frame_post_draw")) {
-					VisualServer::get_singleton()->connect("frame_post_draw", this, "_on_frame_post_draw");
-				}
-			}
-		} break;
-
-		case NOTIFICATION_EXIT_TREE: {
-			_restore_all_camera_jitters();
-			if (VisualServer::get_singleton()) {
-				if (VisualServer::get_singleton()->is_connected("frame_pre_draw", this, "_on_frame_pre_draw")) {
-					VisualServer::get_singleton()->disconnect("frame_pre_draw", this, "_on_frame_pre_draw");
-				}
-				if (VisualServer::get_singleton()->is_connected("frame_post_draw", this, "_on_frame_post_draw")) {
-					VisualServer::get_singleton()->disconnect("frame_post_draw", this, "_on_frame_post_draw");
-				}
-			}
-			_unregister_scene_hook();
-			reset_history();
-		} break;
-
-		case NOTIFICATION_PROCESS: {
-			if (!enabled || !is_inside_tree()) {
-				_restore_all_camera_jitters();
-				_detach_all_viewports();
-				reset_history();
-				return;
-			}
-			if (!Engine::get_singleton()->is_editor_hint()) {
-				_collect_scene_snapshot();
-			}
-		} break;
+	if (!new_editor_preview && editor_preview && Engine::get_singleton()->is_editor_hint()) {
+		_restore_all_camera_jitters();
+		_detach_all_viewports();
+		reset_history();
 	}
+	editor_preview = new_editor_preview;
+
+	jitter_pattern = JitterPattern(CLAMP((int)GLOBAL_GET_CACHED(int32_t, "rendering/taa/jitter_pattern"), 0, 2));
+	jitter_scale = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/taa/jitter_scale"), 0.0f, 2.0f);
+	history_blend = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/taa/history_blend"), 0.0f, 0.97f);
+	motion_rejection = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/taa/motion_rejection"), 0.0f, 1.0f);
+	variance_clipping = GLOBAL_GET_CACHED(bool, "rendering/taa/variance_clipping");
+	variance_gamma = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/taa/variance_gamma"), 0.5f, 2.5f);
+	catmull_rom_history = GLOBAL_GET_CACHED(bool, "rendering/taa/catmull_rom_history");
+	sharpen_intensity = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/taa/sharpen_intensity"), 0.0f, 1.0f);
+	alpha_scissor_support = GLOBAL_GET_CACHED(bool, "rendering/taa/alpha_scissor_support");
+	cull_mask = (uint32_t)(int64_t)GLOBAL_GET_CACHED(int64_t, "rendering/taa/cull_mask");
+	debug_mode = DebugMode(CLAMP((int)GLOBAL_GET_CACHED(int32_t, "rendering/taa/debug_mode"), 0, 3));
 }
 
 void TAA::_register_scene_hook() {
@@ -412,7 +231,6 @@ TAA::ViewportRenderState &TAA::_get_or_create_vp_state(Viewport *p_vp) {
 	if (it == viewport_states.end()) {
 		ViewportRenderState st;
 		st.velocity_texture.instance();
-		st.history_texture.instance();
 		it = viewport_states.emplace(key, std::move(st)).first;
 	}
 	if (VisualServer::get_singleton()) {
@@ -433,6 +251,17 @@ void TAA::_prune_stale_viewports() {
 			it->second.active_composite = false;
 			it->second.history_valid = false;
 			if (vp_collect_counter - it->second.last_seen > 60ULL) {
+				if (gl_on_thread) {
+					SharedGL43Context::ScopedScope gl43;
+					if (gl43.is_active()) {
+						for (int h = 0; h < 2; h++) {
+							if (it->second.history_tex[h]) {
+								GLuint t = (GLuint)it->second.history_tex[h];
+								glDeleteTextures(1, &t);
+							}
+						}
+					}
+				}
 				it = viewport_states.erase(it);
 				continue;
 			}
@@ -525,13 +354,14 @@ void TAA::_restore_all_camera_jitters() {
 }
 
 void TAA::_collect_scene_snapshot() {
-	SceneTree *tree = get_tree();
-	Viewport *my_vp = get_viewport();
-	if (!tree || !my_vp) return;
+	SceneTree *tree = SceneTree::get_singleton();
+	if (!tree || !tree->get_root()) {
+		return;
+	}
 
 	vp_collect_counter++;
 	std::vector<std::pair<Viewport *, Camera *>> active_vps;
-	GL43EffectHelpers::find_active_viewports(this, my_vp, active_vps);
+	find_all_active_viewports(active_vps);
 	if (active_vps.empty()) {
 		MutexLock lock(scene_mutex);
 		_restore_all_camera_jitters();
@@ -541,7 +371,12 @@ void TAA::_collect_scene_snapshot() {
 	}
 
 	Vector2 jitter_px = _compute_jitter_px(jitter_index++);
-	Node *search_root = my_vp ? (Node *)my_vp : (Node *)tree->get_root();
+	Node *search_root = (Node *)tree->get_root();
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint() && EditorNode::get_singleton() && EditorNode::get_singleton()->get_scene_root()) {
+		search_root = (Node *)EditorNode::get_singleton()->get_scene_root();
+	}
+#endif
 
 	MutexLock lock(scene_mutex);
 	velocity_handler.begin_collection();
@@ -564,17 +399,6 @@ void TAA::_collect_scene_snapshot() {
 			vimg->create(w, h, false, Image::FORMAT_RGBAH);
 			vimg->fill(Color(0.0f, 0.0f, 0.0f, 0.0f));
 			vst.velocity_texture->create_from_image(vimg, 0);
-
-			Ref<Image> himg;
-			himg.instance();
-			himg->create(w, h, false, Image::FORMAT_RGBAH);
-			himg->fill(Color(0.0f, 0.0f, 0.0f, 1.0f));
-			vst.history_texture->create_from_image(himg, Texture::FLAG_FILTER);
-		}
-
-		if (vi == 0) {
-			velocity_texture = vst.velocity_texture;
-			history_texture = vst.history_texture;
 		}
 
 		_apply_camera_jitter(vst, vcam, vsz, jitter_px);
@@ -603,7 +427,7 @@ bool TAA::_init_gl_resources() {
 	gl_attempted = true;
 	gl_thread_id = Thread::get_caller_id();
 
-	if (!SharedGL43Context::get_singleton()->is_available()) {
+	if (!SharedGL43Context::get_singleton() || !SharedGL43Context::get_singleton()->is_available()) {
 		ERR_PRINT("TAA: Shared OpenGL 4.3 context not available.");
 		return false;
 	}
@@ -612,10 +436,14 @@ bool TAA::_init_gl_resources() {
 		return false;
 	}
 
-	composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), TAA_COMPOSITE_FRAG_GLSL, "TAA", "Composite");
-	if (!composite_program) {
+	resolve_program = GL43EffectHelpers::link_compute_program(TAAShaders::TAA_RESOLVE_COMPUTE_GLSL, "TAA", "ResolveCompute");
+	if (!resolve_program) {
 		return false;
 	}
+
+	GLuint fbo = 0;
+	glGenFramebuffers(1, &fbo);
+	copy_read_fbo = (uint32_t)fbo;
 
 	gl_ready = true;
 	return true;
@@ -631,19 +459,55 @@ void TAA::_cleanup_gl_resources() {
 		return;
 	}
 
+	if (frame_fence) {
+		SharedGL43Context::get_singleton()->delete_fence(frame_fence);
+		frame_fence = nullptr;
+	}
+
 	velocity_handler.cleanup_gl();
 
-	if (composite_program) { glDeleteProgram((GLuint)composite_program); composite_program = 0; }
+	for (auto &kv : viewport_states) {
+		for (int h = 0; h < 2; h++) {
+			if (kv.second.history_tex[h]) {
+				GLuint t = (GLuint)kv.second.history_tex[h];
+				glDeleteTextures(1, &t);
+				kv.second.history_tex[h] = 0;
+			}
+		}
+	}
+
+	if (copy_read_fbo) {
+		GLuint f = (GLuint)copy_read_fbo;
+		glDeleteFramebuffers(1, &f);
+		copy_read_fbo = 0;
+	}
+	if (resolve_program) {
+		glDeleteProgram((GLuint)resolve_program);
+		resolve_program = 0;
+	}
 
 	gl_ready = false;
 	gl_attempted = false;
 }
 
-void TAA::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_ctx) {
-	if (!enabled || !is_inside_tree() || !gl_ready || composite_program == 0) {
+void TAA::_ensure_history_textures(ViewportRenderState &r_state, int p_w, int p_h) {
+	if (r_state.alloc_hist_w == p_w && r_state.alloc_hist_h == p_h && r_state.history_tex[0] != 0 && r_state.history_tex[1] != 0) {
 		return;
 	}
-	if (Engine::get_singleton()->is_editor_hint() && !editor_preview) {
+	r_state.alloc_hist_w = p_w;
+	r_state.alloc_hist_h = p_h;
+	r_state.history_valid = false;
+	r_state.history_idx = 0;
+
+	glActiveTexture(GL_TEXTURE0);
+	GL43EffectHelpers::ensure_rgba16f_texture(r_state.history_tex[0], p_w, p_h, GL_LINEAR);
+	GL43EffectHelpers::ensure_rgba16f_texture(r_state.history_tex[1], p_w, p_h, GL_LINEAR);
+	glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void TAA::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_ctx) {
+	bool in_editor = Engine::get_singleton()->is_editor_hint();
+	if (!enabled || (in_editor && !editor_preview) || !gl_ready || resolve_program == 0) {
 		return;
 	}
 
@@ -652,88 +516,139 @@ void TAA::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_ctx) {
 
 	uint32_t vp_key = 0;
 	RID vel_rid;
-	RID hist_rid;
+	uint32_t read_hist_tex = 0;
+	uint32_t write_hist_tex = 0;
 	bool hist_valid = false;
 	Vector2 jpx;
 	{
 		MutexLock lock(scene_mutex);
 		if (!velocity_handler.is_valid()) return;
-		for (const auto &kv : viewport_states) {
-			if (kv.second.color_tex_rid == p_ctx.color_tex_rid && kv.second.active_composite && kv.second.velocity_texture.is_valid() && kv.second.history_texture.is_valid()) {
+		for (auto &kv : viewport_states) {
+			if (kv.second.color_tex_rid == p_ctx.color_tex_rid && kv.second.active_composite && kv.second.velocity_texture.is_valid()) {
 				vp_key = kv.first;
 				vel_rid = kv.second.velocity_texture->get_rid();
-				hist_rid = kv.second.history_texture->get_rid();
+				_ensure_history_textures(kv.second, p_ctx.width, p_ctx.height);
+				read_hist_tex = kv.second.history_tex[kv.second.history_idx];
+				write_hist_tex = kv.second.history_tex[1 - kv.second.history_idx];
 				hist_valid = kv.second.history_valid;
 				jpx = kv.second.jitter_px;
 				break;
 			}
 		}
 	}
-	if (!vel_rid.is_valid() || !hist_rid.is_valid()) return;
+	if (!vel_rid.is_valid() || write_hist_tex == 0) return;
 
 	RasterizerStorageGLES3::Texture *vel_tex = rs->texture_owner.getornull(vel_rid);
-	RasterizerStorageGLES3::Texture *hist_tex = rs->texture_owner.getornull(hist_rid);
-	if (!vel_tex || vel_tex->tex_id == 0 || !hist_tex || hist_tex->tex_id == 0) return;
+	if (!vel_tex || vel_tex->tex_id == 0) return;
 
-	uint32_t scene_copy_tex = GL43EffectHelpers::copy_scene_color_to_scratch(p_ctx);
-	if (scene_copy_tex == 0) return;
+	SharedGL43Context *gl43_ctx = SharedGL43Context::get_singleton();
 
-	glUseProgram((GLuint)composite_program);
+	glUseProgram((GLuint)resolve_program);
+	gl43_ctx->bind_image_texture(0, write_hist_tex, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
 
 	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, (GLuint)scene_copy_tex);
-	glUniform1i(glGetUniformLocation((GLuint)composite_program, "uSceneTex"), 0);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)p_ctx.color_tex_id);
+	glUniform1i(glGetUniformLocation((GLuint)resolve_program, "uSceneTex"), 0);
 
 	glActiveTexture(GL_TEXTURE1);
-	glBindTexture(GL_TEXTURE_2D, hist_tex->tex_id);
-	glUniform1i(glGetUniformLocation((GLuint)composite_program, "uHistoryTex"), 1);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)(hist_valid ? read_hist_tex : p_ctx.color_tex_id));
+	glUniform1i(glGetUniformLocation((GLuint)resolve_program, "uHistoryTex"), 1);
 
 	glActiveTexture(GL_TEXTURE2);
 	glBindTexture(GL_TEXTURE_2D, vel_tex->tex_id);
-	glUniform1i(glGetUniformLocation((GLuint)composite_program, "uVelocityTex"), 2);
+	glUniform1i(glGetUniformLocation((GLuint)resolve_program, "uVelocityTex"), 2);
 
-	glUniform1f(glGetUniformLocation((GLuint)composite_program, "uHistoryValid"), hist_valid ? 1.0f : 0.0f);
-	glUniform1f(glGetUniformLocation((GLuint)composite_program, "uHistoryBlend"), history_blend);
-	glUniform1f(glGetUniformLocation((GLuint)composite_program, "uMotionRejection"), motion_rejection);
-	glUniform1f(glGetUniformLocation((GLuint)composite_program, "uVarianceGamma"), variance_gamma);
-	glUniform1f(glGetUniformLocation((GLuint)composite_program, "uSharpenIntensity"), sharpen_intensity);
-	glUniform1i(glGetUniformLocation((GLuint)composite_program, "uCatmullRom"), catmull_rom_history ? 1 : 0);
-	glUniform1i(glGetUniformLocation((GLuint)composite_program, "uVarianceClipping"), variance_clipping ? 1 : 0);
-	glUniform2f(glGetUniformLocation((GLuint)composite_program, "uJitterPx"), (float)jpx.x, (float)jpx.y);
-	glUniform2f(glGetUniformLocation((GLuint)composite_program, "uPixelSize"), 1.0f / (float)p_ctx.width, 1.0f / (float)p_ctx.height);
-	glUniform1i(glGetUniformLocation((GLuint)composite_program, "uDebugMode"), (int)debug_mode);
+	glUniform1i(glGetUniformLocation((GLuint)resolve_program, "uHistoryValid"), hist_valid ? 1 : 0);
+	glUniform1f(glGetUniformLocation((GLuint)resolve_program, "uHistoryBlend"), history_blend);
+	glUniform1f(glGetUniformLocation((GLuint)resolve_program, "uMotionRejection"), motion_rejection);
+	glUniform1f(glGetUniformLocation((GLuint)resolve_program, "uVarianceGamma"), variance_gamma);
+	glUniform1f(glGetUniformLocation((GLuint)resolve_program, "uSharpenIntensity"), sharpen_intensity);
+	glUniform1i(glGetUniformLocation((GLuint)resolve_program, "uCatmullRom"), catmull_rom_history ? 1 : 0);
+	glUniform1i(glGetUniformLocation((GLuint)resolve_program, "uVarianceClipping"), variance_clipping ? 1 : 0);
+	glUniform2f(glGetUniformLocation((GLuint)resolve_program, "uJitterPx"), (float)jpx.x, (float)jpx.y);
+	glUniform1i(glGetUniformLocation((GLuint)resolve_program, "uDebugMode"), (int)debug_mode);
 
-	glDisable(GL_BLEND);
-	glDrawArrays(GL_TRIANGLES, 0, 3);
+	GLuint gx = (GLuint)((p_ctx.width + 7) / 8);
+	GLuint gy = (GLuint)((p_ctx.height + 7) / 8);
+	gl43_ctx->dispatch_compute(gx, gy, 1);
+	gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
 
-	if (hist_tex->width == p_ctx.width && hist_tex->height == p_ctx.height) {
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)p_ctx.gl43_fbo);
+	gl43_ctx->bind_image_texture(0, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+
+	if (hist_valid || debug_mode != DEBUG_NONE) {
+		glDisable(GL_SCISSOR_TEST);
+		glDisable(GL_FRAMEBUFFER_SRGB);
+
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)copy_read_fbo);
+		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, (GLuint)write_hist_tex, 0);
 		glReadBuffer(GL_COLOR_ATTACHMENT0);
-		glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, hist_tex->tex_id);
-		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, p_ctx.width, p_ctx.height);
-		glBindTexture(GL_TEXTURE_2D, 0);
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 
-		MutexLock lock(scene_mutex);
-		auto it = viewport_states.find(vp_key);
-		if (it != viewport_states.end()) {
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)p_ctx.gl43_fbo);
+		GLenum db = GL_COLOR_ATTACHMENT0;
+		glDrawBuffers(1, &db);
+
+		glBlitFramebuffer(0, 0, p_ctx.width, p_ctx.height, 0, 0, p_ctx.width, p_ctx.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)p_ctx.gl43_fbo);
+	}
+
+	MutexLock lock(scene_mutex);
+	auto it = viewport_states.find(vp_key);
+	if (it != viewport_states.end()) {
+		if (debug_mode == DEBUG_NONE) {
+			it->second.history_idx = 1 - it->second.history_idx;
 			it->second.history_valid = true;
+		} else {
+			it->second.history_valid = false;
 		}
 	}
 }
 
-void TAA::_on_frame_pre_draw() {
-	if (!hook_registered || !is_inside_tree()) return;
+void TAA::_ensure_idle_connected() {
+	if (idle_connected || !SceneTree::get_singleton()) {
+		return;
+	}
+	if (!SceneTree::get_singleton()->is_connected("idle_frame", this, "_on_idle_frame")) {
+		SceneTree::get_singleton()->connect("idle_frame", this, "_on_idle_frame");
+	}
+	idle_connected = true;
+}
 
-	bool in_editor = Engine::get_singleton()->is_editor_hint();
-	if (!enabled || (in_editor && !editor_preview) || !get_viewport()) {
-		_restore_all_camera_jitters();
-		_detach_all_viewports();
+void TAA::_on_idle_frame() {
+	if (Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	_sync_project_settings();
+	if (!enabled) {
+		return;
+	}
+	_collect_scene_snapshot();
+}
+
+void TAA::_on_frame_pre_draw() {
+	if (!hook_registered) {
 		return;
 	}
 
-	if (in_editor) {
+	bool in_editor = Engine::get_singleton()->is_editor_hint();
+	bool separate_rt = (!in_editor && OS::get_singleton()->get_render_thread_mode() == OS::RENDER_SEPARATE_THREAD);
+
+	if (separate_rt) {
+		if (!idle_connected) {
+			call_deferred("_ensure_idle_connected");
+		}
+		if (!enabled) {
+			return;
+		}
+	} else {
+		_sync_project_settings();
+		if (!enabled || (in_editor && !editor_preview)) {
+			_restore_all_camera_jitters();
+			_detach_all_viewports();
+			return;
+		}
 		_collect_scene_snapshot();
 	}
 
@@ -746,6 +661,13 @@ void TAA::_on_frame_pre_draw() {
 	SharedGL43Context::ScopedScope gl43;
 	if (!gl43.is_active()) {
 		return;
+	}
+
+	if (frame_fence) {
+		if (!SharedGL43Context::get_singleton()->wait_fence(frame_fence, 16000000ULL)) {
+			return;
+		}
+		frame_fence = nullptr;
 	}
 
 	if (!_init_gl_resources()) {
@@ -762,10 +684,11 @@ void TAA::_on_frame_pre_draw() {
 	glBindVertexArray(0);
 	glUseProgram(0);
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	frame_fence = SharedGL43Context::get_singleton()->create_fence();
 }
 
 void TAA::_on_frame_post_draw() {
-	if (!enabled || !is_inside_tree()) {
+	if (!enabled) {
 		return;
 	}
 	if (Engine::get_singleton()->is_editor_hint() && !editor_preview) {
@@ -784,47 +707,4 @@ void TAA::reset_history() {
 	}
 	jitter_index = 0;
 	velocity_handler.reset_history();
-}
-
-void TAA::set_enabled(bool p_enabled) {
-	enabled = p_enabled;
-	if (!enabled) {
-		_restore_all_camera_jitters();
-		_detach_all_viewports();
-		reset_history();
-	}
-}
-
-void TAA::set_editor_preview(bool p_preview) {
-	editor_preview = p_preview;
-	if (!editor_preview && Engine::get_singleton()->is_editor_hint()) {
-		_restore_all_camera_jitters();
-		_detach_all_viewports();
-		reset_history();
-	}
-}
-
-void TAA::set_jitter_scale(float p_scale) {
-	jitter_scale = CLAMP(p_scale, 0.0f, 2.0f);
-}
-
-void TAA::set_history_blend(float p_blend) {
-	history_blend = CLAMP(p_blend, 0.0f, 0.97f);
-}
-
-void TAA::set_motion_rejection(float p_rejection) {
-	motion_rejection = CLAMP(p_rejection, 0.0f, 1.0f);
-}
-
-void TAA::set_variance_clipping(bool p_enable) {
-	variance_clipping = p_enable;
-	_change_notify();
-}
-
-void TAA::set_variance_gamma(float p_gamma) {
-	variance_gamma = CLAMP(p_gamma, 0.5f, 2.5f);
-}
-
-void TAA::set_sharpen_intensity(float p_intensity) {
-	sharpen_intensity = CLAMP(p_intensity, 0.0f, 1.0f);
 }

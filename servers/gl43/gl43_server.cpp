@@ -3,6 +3,7 @@
 #include "core/math/camera_matrix.h"
 #include "core/os/os.h"
 #include "core/print_string.h"
+#include "core/project_settings.h"
 #include "core/resource.h"
 #include "servers/visual/visual_server_globals.h"
 #include "servers/visual_server.h"
@@ -359,6 +360,7 @@ GL43Server *GL43Server::singleton = nullptr;
 
 GL43Server::GL43Server() {
 	singleton = this;
+	GLOBAL_DEF("rendering/quality/shaders/gl43_shader_cache", true);
 }
 
 GL43Server::~GL43Server() {
@@ -642,6 +644,14 @@ Dictionary GL43Server::get_limits() const {
 	return d;
 }
 
+void GL43Server::clear_shader_cache() {
+#ifdef GL43_BACKEND_SUPPORTED
+	if (SharedGL43Context::get_singleton()) {
+		SharedGL43Context::get_singleton()->clear_shader_cache();
+	}
+#endif
+}
+
 bool GL43Server::begin() {
 	if (!is_available()) {
 		return false;
@@ -777,45 +787,10 @@ void GL43Server::_compile_shader_gl(RID p_rid, const String &p_code) {
 	}
 	String final_src = ver_line + "#define COMPUTE\n" + rest_code;
 	CharString utf8 = final_src.utf8();
-	const char *src_ptr = utf8.get_data();
-
-	GLuint cs = glCreateShader(GL_COMPUTE_SHADER);
-	glShaderSource(cs, 1, &src_ptr, nullptr);
-	glCompileShader(cs);
-
-	GLint compile_ok = 0;
-	glGetShaderiv(cs, GL_COMPILE_STATUS, &compile_ok);
-	if (!compile_ok) {
-		char log_buf[4096];
-		glGetShaderInfoLog(cs, sizeof(log_buf), nullptr, log_buf);
-		glDeleteShader(cs);
-
-		String err_msg = String("GL43Server compute shader compile error:\n") + String::utf8(log_buf);
-		ERR_PRINT(err_msg);
-
-		MutexLock lock(data_mutex);
-		last_error = err_msg;
-		ShaderEntry *entry = shader_owner.getornull(p_rid);
-		if (entry) {
-			entry->log = err_msg;
-			entry->valid = false;
-		}
-		return;
-	}
-
-	GLuint prog = glCreateProgram();
-	glAttachShader(prog, cs);
-	glLinkProgram(prog);
-	glDeleteShader(cs);
-
-	GLint link_ok = 0;
-	glGetProgramiv(prog, GL_LINK_STATUS, &link_ok);
-	if (!link_ok) {
-		char log_buf[4096];
-		glGetProgramInfoLog(prog, sizeof(log_buf), nullptr, log_buf);
-		glDeleteProgram(prog);
-
-		String err_msg = String("GL43Server compute shader link error:\n") + String::utf8(log_buf);
+	String raw_err;
+	GLuint prog = (GLuint)SharedGL43Context::get_singleton()->link_compute_program_cached(utf8.get_data(), "GL43Server", "Compute", &raw_err);
+	if (prog == 0) {
+		String err_msg = String("GL43Server compute shader error:\n") + raw_err;
 		ERR_PRINT(err_msg);
 
 		MutexLock lock(data_mutex);
@@ -2703,6 +2678,7 @@ void GL43Server::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_available"), &GL43Server::is_available);
 	ClassDB::bind_method(D_METHOD("get_last_error"), &GL43Server::get_last_error);
 	ClassDB::bind_method(D_METHOD("get_limits"), &GL43Server::get_limits);
+	ClassDB::bind_method(D_METHOD("clear_shader_cache"), &GL43Server::clear_shader_cache);
 	ClassDB::bind_method(D_METHOD("begin"), &GL43Server::begin);
 	ClassDB::bind_method(D_METHOD("end"), &GL43Server::end);
 	ClassDB::bind_method(D_METHOD("flush"), &GL43Server::flush);

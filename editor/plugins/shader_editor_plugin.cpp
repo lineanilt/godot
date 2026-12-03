@@ -934,7 +934,10 @@ void ShaderTextEditor::_load_theme_settings() {
 			"struct", "uniform", "buffer", "shared", "in", "out", "inout",
 			"const", "layout", "location", "binding", "std430", "std140",
 			"coherent", "volatile", "restrict", "readonly", "writeonly",
-			"flat", "smooth", "noperspective", "centroid",
+			"flat", "smooth", "noperspective", "centroid", "patch", "sample",
+			"vertices", "triangles", "quads", "isolines",
+			"equal_spacing", "fractional_even_spacing", "fractional_odd_spacing",
+			"cw", "ccw", "point_mode",
 			"highp", "mediump", "lowp", "precision",
 			"local_size_x", "local_size_y", "local_size_z",
 			"rgba16f", "rgba32f", "rgba8", "rg16f", "rg32f", "rg8",
@@ -946,6 +949,10 @@ void ShaderTextEditor::_load_theme_settings() {
 			"gl_WorkGroupSize", "gl_NumWorkGroups", "gl_LocalInvocationIndex",
 			"gl_Position", "gl_FragCoord", "gl_FragDepth", "gl_FrontFacing",
 			"gl_PointCoord", "gl_PointSize", "gl_VertexID", "gl_InstanceID",
+			"gl_TessCoord", "gl_TessLevelOuter", "gl_TessLevelInner",
+			"gl_InvocationID", "gl_PatchVerticesIn", "gl_PrimitiveID",
+			"gl_in", "gl_out",
+			"tf_vertex", "tf_normal", "tf_tangent", "tf_color", "tf_uv", "tf_uv2",
 			"u_projection_matrix", "u_inv_projection_matrix", "u_view_matrix",
 			"u_camera_matrix", "u_view_projection_matrix", "u_inv_view_projection_matrix",
 			"u_model_matrix", "u_inv_model_matrix", "u_modelview_matrix",
@@ -1261,6 +1268,9 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 						static const char *layout_opts[] = {
 							"location = ", "binding = ", "std430", "std140",
 							"local_size_x = ", "local_size_y = ", "local_size_z = ",
+							"vertices = ", "triangles", "quads", "isolines",
+							"equal_spacing", "fractional_even_spacing", "fractional_odd_spacing",
+							"cw", "ccw", "point_mode",
 							"rgba16f", "rgba32f", "rgba8", "rg16f", "rg32f", "rg8",
 							"r16f", "r32f", "r8", "r32i", "r32ui", "rgba16ui", "rgba32ui", nullptr
 						};
@@ -1322,7 +1332,7 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 			"iimage3D", "uimage3D", "iimageCube", "uimageCube", "iimage2DArray", "uimage2DArray",
 			"struct", "uniform", "buffer", "shared", "in", "out", "inout",
 			"const", "layout", "coherent", "volatile", "restrict", "readonly", "writeonly",
-			"flat", "smooth", "noperspective", "centroid",
+			"flat", "smooth", "noperspective", "centroid", "patch", "sample",
 			"highp", "mediump", "lowp", "precision",
 			"if", "else", "for", "while", "do", "switch", "case", "default",
 			"break", "continue", "return", "discard", "true", "false", nullptr
@@ -1336,6 +1346,9 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 			"gl_WorkGroupSize", "gl_NumWorkGroups", "gl_LocalInvocationIndex",
 			"gl_Position", "gl_FragCoord", "gl_FragDepth", "gl_FrontFacing",
 			"gl_PointCoord", "gl_PointSize", "gl_VertexID", "gl_InstanceID",
+			"gl_TessCoord", "gl_TessLevelOuter", "gl_TessLevelInner",
+			"gl_InvocationID", "gl_PatchVerticesIn", "gl_PrimitiveID",
+			"gl_in", "gl_out",
 			"u_projection_matrix", "u_inv_projection_matrix", "u_view_matrix",
 			"u_camera_matrix", "u_view_projection_matrix", "u_inv_view_projection_matrix",
 			"u_model_matrix", "u_inv_model_matrix", "u_modelview_matrix",
@@ -1365,8 +1378,14 @@ void ShaderTextEditor::_code_complete_script(const String &p_code, List<ScriptCo
 		if (line_prefix_trimmed.empty()) {
 			add_opt("[compute]", "[compute]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("[vertex]", "[vertex]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("[tess_control]", "[tess_control]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("[tess_eval]", "[tess_eval]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("[geometry]", "[geometry]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("[fragment]", "[fragment]\n", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("// render_mode ", "// render_mode ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("// patch_vertices ", "// patch_vertices ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("// tess_feedback_mb ", "// tess_feedback_mb ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			add_opt("// rasterizer_discard;", "// rasterizer_discard;", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("// compute_groups ", "// compute_groups ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("// compute_size ", "// compute_size ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
 			add_opt("// compute_mode ", "// compute_mode ", ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
@@ -1514,19 +1533,28 @@ void ShaderTextEditor::_validate_script() {
 			err_msg = vformat("error(%d): Unclosed '%s'.", unclosed.line + 1, String::chr(unclosed.ch));
 		}
 
-		// 2. Validate [compute]/[vertex]/[fragment] sections and // render_mode / // compute_* directives
+		// 2. Validate [compute]/[vertex]/[tess_control]/[tess_eval]/[geometry]/[fragment] sections and directives
 		if (err_line == -1) {
 			Vector<String> lines = code.split("\n");
 			bool has_vertex = false;
 			bool has_fragment = false;
 			bool has_compute = false;
+			bool has_tcs = false;
+			bool has_tes = false;
+			bool has_geom = false;
 			int vert_line = -1;
 			int frag_line = -1;
 			int comp_line = -1;
+			int tcs_line = -1;
+			int tes_line = -1;
+			int geom_line = -1;
 			int section = 0;
 			bool vert_non_empty = false;
 			bool frag_non_empty = false;
 			bool comp_non_empty = false;
+			bool tcs_non_empty = false;
+			bool tes_non_empty = false;
+			bool geom_non_empty = false;
 
 			for (int li = 0; li < lines.size(); li++) {
 				String tr = lines[li].strip_edges();
@@ -1546,6 +1574,24 @@ void ShaderTextEditor::_validate_script() {
 					has_compute = true;
 					comp_line = li;
 					section = 3;
+					continue;
+				}
+				if (tr == "[tess_control]") {
+					has_tcs = true;
+					tcs_line = li;
+					section = 4;
+					continue;
+				}
+				if (tr == "[tess_eval]") {
+					has_tes = true;
+					tes_line = li;
+					section = 5;
+					continue;
+				}
+				if (tr == "[geometry]") {
+					has_geom = true;
+					geom_line = li;
+					section = 6;
 					continue;
 				}
 
@@ -1569,6 +1615,13 @@ void ShaderTextEditor::_validate_script() {
 							}
 						}
 						if (err_line != -1) {
+							break;
+						}
+					} else if (comment.begins_with("patch_vertices")) {
+						String arg_str = comment.substr(14, comment.length() - 14).strip_edges().trim_suffix(";");
+						if (!arg_str.is_valid_integer() || arg_str.to_int() < 1 || arg_str.to_int() > 32) {
+							err_line = li;
+							err_msg = vformat("error(%d): patch_vertices must be an integer between 1 and 32.", li + 1);
 							break;
 						}
 					} else if (comment.begins_with("compute_mode")) {
@@ -1638,6 +1691,12 @@ void ShaderTextEditor::_validate_script() {
 						frag_non_empty = true;
 					} else if (section == 3) {
 						comp_non_empty = true;
+					} else if (section == 4) {
+						tcs_non_empty = true;
+					} else if (section == 5) {
+						tes_non_empty = true;
+					} else if (section == 6) {
+						geom_non_empty = true;
 					}
 				}
 			}
@@ -1645,6 +1704,26 @@ void ShaderTextEditor::_validate_script() {
 			if (err_line == -1 && has_compute && !comp_non_empty) {
 				err_line = MAX(0, comp_line);
 				err_msg = vformat("error(%d): GLSLShader has an empty [compute] section.", err_line + 1);
+			}
+			if (err_line == -1 && has_tcs && !tcs_non_empty) {
+				err_line = MAX(0, tcs_line);
+				err_msg = vformat("error(%d): GLSLShader has an empty [tess_control] section.", err_line + 1);
+			}
+			if (err_line == -1 && has_tes && !tes_non_empty) {
+				err_line = MAX(0, tes_line);
+				err_msg = vformat("error(%d): GLSLShader has an empty [tess_eval] section.", err_line + 1);
+			}
+			if (err_line == -1 && has_geom && !geom_non_empty) {
+				err_line = MAX(0, geom_line);
+				err_msg = vformat("error(%d): GLSLShader has an empty [geometry] section.", err_line + 1);
+			}
+			if (err_line == -1 && has_tcs && (!has_tes || !tes_non_empty)) {
+				err_line = MAX(0, tcs_line);
+				err_msg = vformat("error(%d): GLSLShader has [tess_control] without a non-empty [tess_eval] section.", err_line + 1);
+			}
+			if (err_line == -1 && (has_tcs || has_tes || has_geom) && (!has_vertex || !has_fragment)) {
+				err_line = MAX(0, has_tcs ? tcs_line : (has_tes ? tes_line : geom_line));
+				err_msg = vformat("error(%d): GLSLShader tessellation/geometry stages require both [vertex] and [fragment].", err_line + 1);
 			}
 			if (err_line == -1 && (has_vertex || has_fragment)) {
 				if (!has_vertex || !vert_non_empty) {

@@ -79,6 +79,10 @@ bool invoke_scene_hooks(SceneHookStage p_stage, const SceneHookContext &p_ctx);
 uint32_t copy_scene_color_to_scratch(const SceneHookContext &p_ctx);
 void shutdown_scene_hooks();
 
+void begin_rt_shader_init_frame();
+bool acquire_rt_shader_init_slot(void *p_owner);
+void release_rt_shader_init_owner(void *p_owner);
+
 } // namespace GL43EffectHelpers
 
 struct GL43CanvasOverlay {

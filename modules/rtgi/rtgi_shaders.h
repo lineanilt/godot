@@ -296,6 +296,11 @@ layout (std430, binding = 5) readonly buffer MaterialBuf { RTMaterial materials[
 layout (std430, binding = 6) readonly buffer LightBuf    { RTLight lights[]; };
 layout (std430, binding = 7) readonly buffer SkySHBuf    { vec4 skySH[9]; };
 
+shared int s_tlasStackId[20][64];
+shared float s_tlasStackT[20][64];
+shared int s_blasStackId[20][64];
+shared float s_blasStackT[20][64];
+
 const float PI = 3.14159265359;
 
 float ignNoise(vec2 p) {
@@ -359,19 +364,12 @@ void traverseBLAS(int rootNode, int matOffset, bool applyCull, vec3 ro, vec3 rd,
 	if (intersectAABB(blasNodes[rootNode].aabbMin.xyz, blasNodes[rootNode].aabbMax.xyz, ro, invRd, bestT) >= bestT)
 		return;
 
-	int stackId[20];
-	float stackT[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
-	stackId[sp] = rootNode;
-	stackT[sp] = 0.0;
-	sp++;
+	int nodeIdx = rootNode;
 	int cullMode = applyCull ? 1 : 0;
 
-	while (sp > 0) {
-		sp--;
-		int nodeIdx = stackId[sp];
-		if (stackT[sp] >= bestT) continue;
-
+	while (true) {
 		BVHNode node = blasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
 		int count = floatBitsToInt(node.aabbMax.w);
@@ -395,16 +393,33 @@ void traverseBLAS(int rootNode, int matOffset, bool applyCull, vec3 ro, vec3 rd,
 			float tR = intersectAABB(blasNodes[right].aabbMin.xyz, blasNodes[right].aabbMax.xyz, ro, invRd, bestT);
 			if (tL < bestT && tR < bestT) {
 				if (tL < tR) {
-					if (sp < 19) { stackId[sp] = right; stackT[sp] = tR; sp++; stackId[sp] = left; stackT[sp] = tL; sp++; }
+					if (sp < 20) { s_blasStackId[sp][lid] = right; s_blasStackT[sp][lid] = tR; sp++; }
+					nodeIdx = left;
+					continue;
 				} else {
-					if (sp < 19) { stackId[sp] = left; stackT[sp] = tL; sp++; stackId[sp] = right; stackT[sp] = tR; sp++; }
+					if (sp < 20) { s_blasStackId[sp][lid] = left; s_blasStackT[sp][lid] = tL; sp++; }
+					nodeIdx = right;
+					continue;
 				}
 			} else if (tL < bestT) {
-				if (sp < 20) { stackId[sp] = left; stackT[sp] = tL; sp++; }
+				nodeIdx = left;
+				continue;
 			} else if (tR < bestT) {
-				if (sp < 20) { stackId[sp] = right; stackT[sp] = tR; sp++; }
+				nodeIdx = right;
+				continue;
 			}
 		}
+
+		bool popped = false;
+		while (sp > 0) {
+			sp--;
+			if (s_blasStackT[sp][lid] < bestT) {
+				nodeIdx = s_blasStackId[sp][lid];
+				popped = true;
+				break;
+			}
+		}
+		if (!popped) break;
 	}
 }
 
@@ -412,12 +427,12 @@ bool traverseBLASShadow(int rootNode, int matOffset, int shadowCullMode, vec3 ro
 	if (intersectAABB(blasNodes[rootNode].aabbMin.xyz, blasNodes[rootNode].aabbMax.xyz, ro, invRd, maxT) >= maxT)
 		return true;
 
-	int stackId[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
-	stackId[sp++] = rootNode;
+	s_blasStackId[sp++][lid] = rootNode;
 
 	while (sp > 0) {
-		int nodeIdx = stackId[--sp];
+		int nodeIdx = s_blasStackId[--sp][lid];
 		BVHNode node = blasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
 		int count = floatBitsToInt(node.aabbMax.w);
@@ -460,9 +475,9 @@ bool traverseBLASShadow(int rootNode, int matOffset, int shadowCullMode, vec3 ro
 			int left = nodeIdx + 1;
 			int right = leftOrFirst;
 			if (intersectAABB(blasNodes[left].aabbMin.xyz, blasNodes[left].aabbMax.xyz, ro, invRd, maxT) < maxT && sp < 20)
-				stackId[sp++] = left;
+				s_blasStackId[sp++][lid] = left;
 			if (intersectAABB(blasNodes[right].aabbMin.xyz, blasNodes[right].aabbMax.xyz, ro, invRd, maxT) < maxT && sp < 20)
-				stackId[sp++] = right;
+				s_blasStackId[sp++][lid] = right;
 		}
 	}
 	return true;
@@ -481,26 +496,18 @@ HitInfo traceScene(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool applyCull) {
 	if (!hasTLAS || tlasNodes.length() == 0) return res;
 
 	vec3 invRd = safeInvDir(rd);
-	int stackId[20];
-	float stackT[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
 
 	float tRoot = intersectAABB(tlasNodes[0].aabbMin.xyz, tlasNodes[0].aabbMax.xyz, ro, invRd, res.t);
 	if (tRoot >= res.t) return res;
 
-	stackId[sp] = 0;
-	stackT[sp] = tRoot;
-	sp++;
-
+	int nodeIdx = 0;
 	int winInst = -1;
 	int winTri = -1;
 	float winU = 0.0, winV = 0.0, winDet = 0.0;
 
-	while (sp > 0) {
-		sp--;
-		int nodeIdx = stackId[sp];
-		if (stackT[sp] >= res.t) continue;
-
+	while (true) {
 		BVHNode node = tlasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
 		int count = floatBitsToInt(node.aabbMax.w);
@@ -538,16 +545,33 @@ HitInfo traceScene(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool applyCull) {
 			float tR = intersectAABB(tlasNodes[right].aabbMin.xyz, tlasNodes[right].aabbMax.xyz, ro, invRd, res.t);
 			if (tL < res.t && tR < res.t) {
 				if (tL < tR) {
-					if (sp < 19) { stackId[sp] = right; stackT[sp] = tR; sp++; stackId[sp] = left; stackT[sp] = tL; sp++; }
+					if (sp < 20) { s_tlasStackId[sp][lid] = right; s_tlasStackT[sp][lid] = tR; sp++; }
+					nodeIdx = left;
+					continue;
 				} else {
-					if (sp < 19) { stackId[sp] = left; stackT[sp] = tL; sp++; stackId[sp] = right; stackT[sp] = tR; sp++; }
+					if (sp < 20) { s_tlasStackId[sp][lid] = left; s_tlasStackT[sp][lid] = tL; sp++; }
+					nodeIdx = right;
+					continue;
 				}
 			} else if (tL < res.t) {
-				if (sp < 20) { stackId[sp] = left; stackT[sp] = tL; sp++; }
+				nodeIdx = left;
+				continue;
 			} else if (tR < res.t) {
-				if (sp < 20) { stackId[sp] = right; stackT[sp] = tR; sp++; }
+				nodeIdx = right;
+				continue;
 			}
 		}
+
+		bool popped = false;
+		while (sp > 0) {
+			sp--;
+			if (s_tlasStackT[sp][lid] < res.t) {
+				nodeIdx = s_tlasStackId[sp][lid];
+				popped = true;
+				break;
+			}
+		}
+		if (!popped) break;
 	}
 
 	if (winTri >= 0) {
@@ -574,15 +598,15 @@ HitInfo traceScene(vec3 ro, vec3 rd, float maxT, bool hasTLAS, bool applyCull) {
 float traceShadow(vec3 ro, vec3 lightDir, float maxDist, bool hasTLAS, bool applyCull, bool checkAlpha, sampler2DArray texArr) {
 	if (!hasTLAS || tlasNodes.length() == 0) return 1.0;
 	vec3 invRd = safeInvDir(lightDir);
-	int stackId[20];
+	uint lid = gl_LocalInvocationIndex;
 	int sp = 0;
 	if (intersectAABB(tlasNodes[0].aabbMin.xyz, tlasNodes[0].aabbMax.xyz, ro, invRd, maxDist) >= maxDist)
 		return 1.0;
 
 	float vis = 1.0;
-	stackId[sp++] = 0;
+	s_tlasStackId[sp++][lid] = 0;
 	while (sp > 0) {
-		int nodeIdx = stackId[--sp];
+		int nodeIdx = s_tlasStackId[--sp][lid];
 		BVHNode node = tlasNodes[nodeIdx];
 		int leftOrFirst = floatBitsToInt(node.aabbMin.w);
 		int count = floatBitsToInt(node.aabbMax.w);
@@ -604,9 +628,9 @@ float traceShadow(vec3 ro, vec3 lightDir, float maxDist, bool hasTLAS, bool appl
 			int left = nodeIdx + 1;
 			int right = leftOrFirst;
 			if (intersectAABB(tlasNodes[left].aabbMin.xyz, tlasNodes[left].aabbMax.xyz, ro, invRd, maxDist) < maxDist && sp < 20)
-				stackId[sp++] = left;
+				s_tlasStackId[sp++][lid] = left;
 			if (intersectAABB(tlasNodes[right].aabbMin.xyz, tlasNodes[right].aabbMax.xyz, ro, invRd, maxDist) < maxDist && sp < 20)
-				stackId[sp++] = right;
+				s_tlasStackId[sp++][lid] = right;
 		}
 	}
 	return vis;
@@ -741,6 +765,7 @@ layout (local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout (rgba16f, binding = 0) writeonly uniform image3D uOutGIVolume;
 uniform sampler2DArray uTexArray;
 uniform sampler3D uPrevHistVolume;
+uniform sampler3D uPrevFilteredVolume;
 
 uniform vec3 uVolMin;
 uniform vec3 uPrevVolMin;
@@ -762,6 +787,8 @@ uniform float uFireflyClamp;
 uniform int uVolHistValid;
 uniform int uTemporalNoise;
 uniform int uVolFrame;
+uniform int uVolSliceOffset;
+uniform int uVolSliceStride;
 
 void main() {
 	ivec3 vox = ivec3(gl_GlobalInvocationID.xyz);
@@ -773,6 +800,24 @@ void main() {
 	vec3 uvw = (vec3(vox) + 0.5) / vec3(sz);
 	vec3 worldPos = uVolMin + uvw * uVolSize;
 	vec3 voxelStep = max(uVolSize / vec3(sz), vec3(0.001));
+
+	bool hasValidPrev = false;
+	vec4 prevVal = vec4(0.0);
+	if (uVolHistValid != 0) {
+		ivec3 prevVox = vox + ivec3(round((uVolMin - uPrevVolMin) / voxelStep));
+		if (all(greaterThanEqual(prevVox, ivec3(0))) && all(lessThan(prevVox, sz))) {
+			prevVal = texelFetch(uPrevHistVolume, prevVox, 0);
+			if (prevVal.a >= 0.0) {
+				hasValidPrev = true;
+			}
+		}
+	}
+
+	if (uVolSliceStride > 1 && ((vox.z % uVolSliceStride) != uVolSliceOffset)) {
+		imageStore(uOutGIVolume, vox, hasValidPrev ? prevVal : vec4(0.0, 0.0, 0.0, 0.0));
+		return;
+	}
+
 	vec3 worldCell = floor(worldPos / voxelStep + 0.5);
 
 	int samples = clamp(uVolSamples, 1, 32);
@@ -819,10 +864,11 @@ void main() {
 				uShadowBias, uEmissiveIntensity, 0.0, uSkyInvBasis, uSkyIndirectEnergy, uTexArray);
 
 			if (uVolHistValid != 0 && uVolumeFeedback > 0.001) {
-				vec3 hUvw = (h.pos + h.normal * max(voxelStep.x, 0.1) - uPrevVolMin) / max(uVolSize, vec3(0.001));
+				float stepMax = max(voxelStep.x, max(voxelStep.y, voxelStep.z));
+				vec3 hUvw = (h.pos + h.normal * max(stepMax * 0.5, 0.1) - uPrevVolMin) / max(uVolSize, vec3(0.001));
 				if (all(greaterThan(hUvw, vec3(0.0))) && all(lessThan(hUvw, vec3(1.0)))) {
-					vec4 prevBounce = textureLod(uPrevHistVolume, hUvw, 0.0);
-					if (prevBounce.a >= 0.0) {
+					vec4 prevBounce = textureLod(uPrevFilteredVolume, hUvw, 0.0);
+					if (prevBounce.a > 0.001) {
 						rad += prevBounce.rgb * hAlb * (1.0 - hMetal) * uVolumeFeedback;
 					}
 				}
@@ -845,14 +891,8 @@ void main() {
 		curVal = vec4(irradSum / float(samples), 1.0);
 	}
 
-	if (uVolHistValid != 0 && curVal.a >= 0.0) {
-		ivec3 prevVox = vox + ivec3(round((uVolMin - uPrevVolMin) / voxelStep));
-		if (all(greaterThanEqual(prevVox, ivec3(0))) && all(lessThan(prevVox, sz))) {
-			vec4 prevVal = texelFetch(uPrevHistVolume, prevVox, 0);
-			if (prevVal.a >= 0.0) {
-				curVal = mix(prevVal, curVal, 0.18);
-			}
-		}
+	if (hasValidPrev && curVal.a >= 0.0) {
+		curVal = mix(prevVal, curVal, 0.18);
 	}
 
 	imageStore(uOutGIVolume, vox, curVal);
@@ -1428,13 +1468,33 @@ void main() {
 				if (prevClip.w > 0.001) {
 					vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
 					if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
-						vec4 hist = textureLod(uHistoryTex, prevUv, 0.0);
 						float prevDist = length(uPrevCamPos - worldPos);
-						if (hist.a >= 0.0 && abs(prevDist - hist.a) < max(0.10, prevDist * 0.06)) {
+						float distTol = max(0.10, prevDist * 0.06);
+						vec2 hCoord = prevUv * vec2(sz) - 0.5;
+						ivec2 hBase = ivec2(floor(hCoord));
+						vec2 hf = clamp(hCoord - vec2(hBase), vec2(0.0), vec2(1.0));
+						ivec2 hMax = sz - 1;
+
+						vec3 hSum = vec3(0.0);
+						float hwSum = 0.0;
+						for (int hy = 0; hy <= 1; hy++) {
+							float wy = (hy == 0) ? (1.0 - hf.y) : hf.y;
+							for (int hx = 0; hx <= 1; hx++) {
+								float wx = (hx == 0) ? (1.0 - hf.x) : hf.x;
+								vec4 hs = texelFetch(uHistoryTex, clamp(hBase + ivec2(hx, hy), ivec2(0), hMax), 0);
+								if (hs.a >= 0.0 && abs(prevDist - hs.a) < distTol) {
+									float w = wx * wy;
+									hSum += compressHDR(hs.rgb) * w;
+									hwSum += w;
+								}
+							}
+						}
+
+						if (hwSum > 1e-4) {
 							vec3 boxMin = max(nMin - vec3(0.015), mean - stddev * 1.75 - vec3(0.02));
 							vec3 boxMax = min(nMax + vec3(0.015), mean + stddev * 1.75 + vec3(0.02));
 
-							vec3 histYC = rgbToYCoCg(compressHDR(hist.rgb));
+							vec3 histYC = rgbToYCoCg(hSum / hwSum);
 							vec3 clippedYC = clipAABB(boxMin, boxMax, histYC);
 							vec3 outYC = mix(clippedYC, curYC, clamp(uTemporalBlend, 0.02, 1.0));
 							cur.rgb = uncompressHDR(ycocgToRgb(outYC));
@@ -1505,36 +1565,19 @@ void main() {
 	vec3 cComp = compressHDR(center.rgb);
 	float cLum = hdrLum(cComp);
 
-	float lSum = 0.0;
-	float lSqSum = 0.0;
-	float lCnt = 0.0;
-	for (int dy = -1; dy <= 1; dy++) {
-		for (int dx = -1; dx <= 1; dx++) {
-			ivec2 np = clamp(px + ivec2(dx, dy), ivec2(0), sz - 1);
-			vec4 nc = texelFetch(uSrcTex, np, 0);
-			if (nc.a >= 0.0) {
-				float nl = hdrLum(compressHDR(nc.rgb));
-				lSum += nl;
-				lSqSum += nl * nl;
-				lCnt += 1.0;
-			}
-		}
-	}
-	float lMean = (lCnt > 0.0) ? (lSum / lCnt) : cLum;
-	float lVar = (lCnt > 0.0) ? max(0.0, lSqSum / lCnt - lMean * lMean) : 0.0;
-
-	float sigmaL = max(0.25, sqrt(lVar) * 3.5);
-	float sigmaPlane = max(0.015, center.a * 0.008);
+	float sigmaL = max(0.22, cLum * 0.75 + 0.12);
+	float sigmaPlane = max(0.02, center.a * 0.012);
 	float invTwoSigmaL2 = 0.5 / (sigmaL * sigmaL);
 	float invTwoSigmaPlane2 = 0.5 / (sigmaPlane * sigmaPlane);
+	float invCenterDist = 1.0 / max(center.a, 0.25);
 
-	const float k1d[5] = float[5](0.0625, 0.25, 0.375, 0.25, 0.0625);
-	float centerW = k1d[2] * k1d[2];
+	const float k1d[3] = float[3](0.25, 0.5, 0.25);
+	const float centerW = 0.25;
 	vec3 sumC = cComp * centerW;
 	float wSum = centerW;
 
-	for (int dy = -2; dy <= 2; dy++) {
-		for (int dx = -2; dx <= 2; dx++) {
+	for (int dy = -1; dy <= 1; dy++) {
+		for (int dx = -1; dx <= 1; dx++) {
 			if (dx == 0 && dy == 0) continue;
 			ivec2 np = clamp(px + ivec2(dx, dy) * uStepSize, ivec2(0), sz - 1);
 			vec4 nc = texelFetch(uSrcTex, np, 0);
@@ -1548,20 +1591,19 @@ void main() {
 			vec4 nwp = uInvViewProj * vec4(nuv * 2.0 - 1.0, nDepth * 2.0 - 1.0, 1.0);
 			vec3 nPos = nwp.xyz / nwp.w;
 
-			float kw = k1d[dx + 2] * k1d[dy + 2];
-
+			float kw = k1d[dx + 1] * k1d[dy + 1];
 			float nd = max(0.0, dot(cN, normalize(nNR.xyz)));
-			float nw = pow(nd, 24.0);
-
 			float planeDist = abs(dot(nPos - cPos, cN));
-			float relD = abs(center.a - nc.a) / max(center.a, 0.25);
-			float dw = exp(-(planeDist * planeDist) * invTwoSigmaPlane2 - relD * relD * 250.0);
+			float relD = abs(center.a - nc.a) * invCenterDist;
 
 			vec3 nComp = compressHDR(nc.rgb);
 			float dl = cLum - hdrLum(nComp);
-			float lw = exp(-(dl * dl) * invTwoSigmaL2);
 
-			float w = kw * nw * dw * lw;
+			float exponent = -((1.0 - nd) * 18.0)
+							 - (planeDist * planeDist) * invTwoSigmaPlane2
+							 - (relD * relD) * 200.0
+							 - (dl * dl) * invTwoSigmaL2;
+			float w = kw * exp(exponent);
 			sumC += nComp * w;
 			wSum += w;
 		}
@@ -1636,7 +1678,8 @@ void main() {
 						float rd = abs(fullDist - s.a) * invD;
 						float dw = exp(-rd * rd * 180.0);
 						float nd = max(0.0, dot(fullN, normalize(lnm.xyz)));
-						float nw = pow(nd, 8.0);
+						float nd2 = nd * nd;
+						float nw = nd2 * nd2 * nd2 * nd2;
 						float w = wx * wy * dw * nw;
 
 						irradSum += s.rgb * w;
@@ -1667,7 +1710,8 @@ void main() {
 							if (lnm.w < 0.5 || dot(lnm.xyz, lnm.xyz) < 0.01) continue;
 							float rd = abs(fullDist - s.a) * invD;
 							float nd = max(0.0, dot(fullN, normalize(lnm.xyz)));
-							float score = (0.05 + pow(nd, 8.0)) / (0.01 + rd);
+							float nd2 = nd * nd;
+							float score = (0.05 + nd2 * nd2 * nd2 * nd2) / (0.01 + rd);
 							if (score > bestScore) {
 								bestScore = score;
 								bestIrrad = s.rgb;

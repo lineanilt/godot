@@ -1718,6 +1718,7 @@ void BakedRTAO::_notification(int p_what) {
 			if (VisualServer::get_singleton() && VisualServer::get_singleton()->is_connected("frame_pre_draw", this, "_on_frame_pre_draw")) {
 				VisualServer::get_singleton()->disconnect("frame_pre_draw", this, "_on_frame_pre_draw");
 			}
+			GL43EffectHelpers::release_rt_shader_init_owner(this);
 			_unregister_scene_hook();
 		} break;
 
@@ -1986,30 +1987,51 @@ void BakedRTAO::_collect_mask_snapshot(const std::vector<std::pair<Viewport *, C
 }
 
 bool BakedRTAO::_init_gl_mask_resources() {
-	if (gl_attempted) return gl_ready;
-	gl_attempted = true;
+	if (gl_ready) return true;
+	if (gl_failed) return false;
 	gl_thread_id = Thread::get_caller_id();
 
 	if (!SharedGL43Context::get_singleton()->is_available()) {
+		gl_failed = true;
+		GL43EffectHelpers::release_rt_shader_init_owner(this);
 		return false;
 	}
-	if (!mask_raytracer.init_gl() || !mask_tex_pool.init_gl("BakedRTAO")) {
+
+	if (!GL43EffectHelpers::acquire_rt_shader_init_slot(this)) {
 		return false;
 	}
-	mask_program = GL43EffectHelpers::link_vf_program(BAKED_MASK_VERT_GLSL, BAKED_MASK_FRAG_GLSL, "BakedRTAO", "ViewingMask");
-	composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), BAKED_STANDALONE_FRAG_GLSL, "BakedRTAO", "Composite");
-	if (!mask_program || !composite_program) {
-		return false;
+
+	switch (gl_init_step) {
+		case 0: {
+			if (!mask_raytracer.init_gl() || !mask_tex_pool.init_gl("BakedRTAO")) {
+				gl_failed = true;
+				GL43EffectHelpers::release_rt_shader_init_owner(this);
+				return false;
+			}
+			GLuint mbuf = 0;
+			glGenBuffers(1, &mbuf);
+			mask_ssbo_materials = (uint32_t)mbuf;
+
+			mask_program = GL43EffectHelpers::link_vf_program(BAKED_MASK_VERT_GLSL, BAKED_MASK_FRAG_GLSL, "BakedRTAO", "ViewingMask");
+			if (!mask_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 1;
+			return false;
+		}
+		case 1: {
+			composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), BAKED_STANDALONE_FRAG_GLSL, "BakedRTAO", "Composite");
+			if (!composite_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 2;
+			gl_ready = true;
+			GL43EffectHelpers::release_rt_shader_init_owner(this);
+			return true;
+		}
 	}
-	GLuint mbuf = 0;
-	glGenBuffers(1, &mbuf);
-	mask_ssbo_materials = (uint32_t)mbuf;
-	gl_ready = true;
-	return true;
+	return gl_ready;
 }
 
 void BakedRTAO::_cleanup_gl_mask_resources() {
-	if (!gl_ready || gl_thread_id != Thread::get_caller_id()) {
+	GL43EffectHelpers::release_rt_shader_init_owner(this);
+	if ((!gl_ready && gl_init_step == 0) || gl_thread_id != Thread::get_caller_id()) {
 		return;
 	}
 
@@ -2049,7 +2071,8 @@ void BakedRTAO::_cleanup_gl_mask_resources() {
 	}
 
 	gl_ready = false;
-	gl_attempted = false;
+	gl_failed = false;
+	gl_init_step = 0;
 }
 
 void BakedRTAO::_ensure_mask_fbo_depth(ViewportCompositeState &r_state, int p_w, int p_h) {
@@ -2217,6 +2240,7 @@ void BakedRTAO::_update_standalone_composite() {
 	}
 
 	if (_is_rtao_active()) {
+		GL43EffectHelpers::release_rt_shader_init_owner(this);
 		_detach_all_viewports();
 		MutexLock lock(mask_mutex);
 		mask_snapshot.valid = false;
@@ -2516,6 +2540,7 @@ void BakedRTAO::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_ctx)
 void BakedRTAO::set_enabled(bool p_enabled) {
 	enabled = p_enabled;
 	if (!enabled) {
+		GL43EffectHelpers::release_rt_shader_init_owner(this);
 		_detach_all_viewports();
 	}
 	update_gizmo();
@@ -2524,6 +2549,7 @@ void BakedRTAO::set_enabled(bool p_enabled) {
 void BakedRTAO::set_editor_preview(bool p_preview) {
 	editor_preview = p_preview;
 	if (!editor_preview && Engine::get_singleton()->is_editor_hint()) {
+		GL43EffectHelpers::release_rt_shader_init_owner(this);
 		_detach_all_viewports();
 	}
 }

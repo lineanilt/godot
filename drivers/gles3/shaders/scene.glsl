@@ -3,6 +3,13 @@
 
 [vertex]
 
+#if !defined(IS_UBERSHADER) && defined(SHADELESS) && defined(SHADOW_MODE_PCF_LOW) && defined(SHADOW_MODE_PCF_HIGH)
+#define SHADOW_MODE_PCSS
+#undef SHADELESS
+#undef SHADOW_MODE_PCF_LOW
+#undef SHADOW_MODE_PCF_HIGH
+#endif
+
 #if defined(IS_UBERSHADER)
 uniform highp int ubershader_flags;
 #endif
@@ -277,7 +284,8 @@ void light_process_omni(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, float r
 	vec3 local_light_rel_vec = -(omni_lights[idx].light_inverse_matrix * vec4(vertex, 1.0)).xyz;
 
 	float sq_length = max(max(abs(local_light_rel_vec.x), abs(local_light_rel_vec.y)), abs(local_light_rel_vec.z));
-	float light_length = mix(length(local_light_rel_vec), sq_length, omni_lights[idx].shadow_extra_params.y);
+	float omni_is_square = float(int(omni_lights[idx].shadow_extra_params.y + 0.5) & 1);
+	float light_length = mix(length(local_light_rel_vec), sq_length, omni_is_square);
 
 #ifdef USE_PHYSICAL_LIGHT_ATTENUATION
 	vec3 light_attenuation = vec3(get_omni_attenuation(light_length, omni_lights[idx].light_pos_inv_radius.w, omni_lights[idx].light_direction_attenuation.w));
@@ -291,10 +299,15 @@ void light_process_omni(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, float r
 
 
 void light_process_spot(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, float roughness, inout vec3 diffuse, inout vec3 specular) {
+	int shape_flags = int(spot_lights[idx].shadow_extra_params.y + 0.5);
+	float is_square = float(shape_flags & 1);
+	float is_tube = float((shape_flags >> 1) & 1);
+
 	vec3 light_rel_vec = spot_lights[idx].light_pos_inv_radius.xyz - vertex;
 	vec3 local_light_rel_vec = -(spot_lights[idx].light_inverse_matrix * vec4(vertex, 1.0)).xyz;
+	vec3 L = -local_light_rel_vec;
 
-	float light_length = length(local_light_rel_vec);
+	float light_length = mix(length(local_light_rel_vec), max(-L.z, 0.0), is_tube);
 
 #ifdef USE_PHYSICAL_LIGHT_ATTENUATION
 	vec3 light_attenuation = vec3(get_omni_attenuation(light_length, spot_lights[idx].light_pos_inv_radius.w, spot_lights[idx].light_direction_attenuation.w));
@@ -303,30 +316,41 @@ void light_process_spot(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, float r
 	vec3 light_attenuation = vec3(pow(max(1.0 - normalized_distance, 0.001), spot_lights[idx].light_direction_attenuation.w));
 #endif
 
-	// Spot cone / angular attenuation
+	// Spot cone / tube angular attenuation
 	vec3 spot_dir = vec3(0.0, 0.0, -1.0);
 	float spot_cutoff = spot_lights[idx].light_params.y;
-	vec3 L = -local_light_rel_vec;
+	float tan_angle = sqrt(max(0.0, 1.0 - spot_cutoff * spot_cutoff)) / max(0.001, spot_cutoff);
 
-	// Circular spot rim
-	float scos_circ = max(dot(normalize(L), spot_dir), spot_cutoff);
-	float spot_rim_circ = max(0.0001, (1.0 - scos_circ) / (1.0 - spot_cutoff));
-
-	// Square spot rim
+	float spot_rim_circ = 1.0;
 	float spot_rim_sq = 1.0;
 	if (L.z < -0.0001) {
-		float tan_angle = sqrt(max(0.0, 1.0 - spot_cutoff * spot_cutoff)) / max(0.001, spot_cutoff);
-		vec2 uv = L.xy / (-L.z * tan_angle);
-		if (max(abs(uv.x), abs(uv.y)) <= 1.0) {
-			vec2 uv2 = uv * uv;
-			spot_rim_sq = max(0.0001, uv2.x + uv2.y - uv2.x * uv2.y);
+		if (is_tube > 0.5) {
+			vec2 uv = L.xy / max(0.0001, tan_angle);
+			spot_rim_circ = clamp(dot(uv, uv), 0.0001, 1.0);
+			if (max(abs(uv.x), abs(uv.y)) <= 1.0) {
+				vec2 uv2 = uv * uv;
+				spot_rim_sq = max(0.0001, uv2.x + uv2.y - uv2.x * uv2.y);
+			}
+		} else {
+			float scos_circ = max(dot(normalize(L), spot_dir), spot_cutoff);
+			spot_rim_circ = max(0.0001, (1.0 - scos_circ) / (1.0 - spot_cutoff));
+
+			vec2 uv = L.xy / (-L.z * tan_angle);
+			if (max(abs(uv.x), abs(uv.y)) <= 1.0) {
+				vec2 uv2 = uv * uv;
+				spot_rim_sq = max(0.0001, uv2.x + uv2.y - uv2.x * uv2.y);
+			}
 		}
 	}
 
-	float spot_rim = mix(spot_rim_circ, spot_rim_sq, spot_lights[idx].shadow_extra_params.y);
+	float spot_rim = mix(spot_rim_circ, spot_rim_sq, is_square);
 	light_attenuation *= 1.0 - pow(spot_rim, spot_lights[idx].light_params.x);
+	if (is_tube > 0.5 && L.z >= -0.0001) {
+		light_attenuation = vec3(0.0);
+	}
 
-	light_compute(normal, normalize(light_rel_vec), eye_vec, spot_lights[idx].light_color_energy.rgb * light_attenuation, roughness, diffuse, specular);
+	vec3 light_dir_to_src = normalize(mix(normalize(light_rel_vec), -spot_lights[idx].light_direction_attenuation.xyz, is_tube));
+	light_compute(normal, light_dir_to_src, eye_vec, spot_lights[idx].light_color_energy.rgb * light_attenuation, roughness, diffuse, specular);
 }
 
 #endif //ubershader-skip
@@ -694,8 +718,12 @@ VERTEX_SHADER_CODE
 /* clang-format off */
 [fragment]
 
-
-
+#if !defined(IS_UBERSHADER) && defined(SHADELESS) && defined(SHADOW_MODE_PCF_LOW) && defined(SHADOW_MODE_PCF_HIGH)
+#define SHADOW_MODE_PCSS
+#undef SHADELESS
+#undef SHADOW_MODE_PCF_LOW
+#undef SHADOW_MODE_PCF_HIGH
+#endif
 
 #if defined(IS_UBERSHADER)
 uniform highp int ubershader_flags;
@@ -914,7 +942,12 @@ layout(std140) uniform DirectionalLightData {
 
 #endif //ubershader-skip
 
+#if defined(SHADOW_MODE_PCSS)
+uniform highp sampler2D directional_shadow_pcss; // texunit:-5
+#define directional_shadow directional_shadow_pcss
+#else
 uniform highp sampler2DShadow directional_shadow; // texunit:-5
+#endif
 
 float texture_shadow(highp sampler2DShadow p_shadow, vec4 p_coord) {
 	return textureProj(p_shadow, p_coord);
@@ -988,7 +1021,16 @@ layout(std140) uniform SpotLightData { // ubo:5
 	LightData spot_lights[MAX_LIGHT_DATA_STRUCTS];
 };
 
+#if defined(SHADOW_MODE_PCSS)
+uniform highp sampler2D shadow_atlas_pcss; // texunit:-6
+#define shadow_atlas shadow_atlas_pcss
+#else
 uniform highp sampler2DShadow shadow_atlas; // texunit:-6
+#endif
+
+uniform bool use_rt_shadows;
+uniform mediump vec4 rts_tile_params;
+uniform mediump vec2 rts_trace_res;
 
 #ifdef USE_BLOB_SHADOWS
 uniform vec2 blob_range_and_gamma;
@@ -1828,6 +1870,217 @@ float quick_hash(vec2 pos) {
 	return dither_ign(pos);
 }
 
+vec4 get_directional_split_clamp(vec4 p_light_clamp, vec2 p_pos) {
+#if defined(LIGHT_USE_PSSM4) || defined(LIGHT_USE_PSSM3) || defined(LIGHT_USE_PSSM2)
+	vec2 split_size = max(p_light_clamp.zw, vec2(1e-6));
+	vec2 split_origin = floor(clamp(p_pos, vec2(0.0), vec2(0.999999)) / split_size) * split_size;
+	return vec4(split_origin, split_size);
+#else
+	return p_light_clamp;
+#endif
+}
+
+vec2 get_split_uv_per_meter(mat4 m) {
+	return vec2(
+		length(vec3(m[0].x, m[1].x, m[2].x)),
+		length(vec3(m[0].y, m[1].y, m[2].y))
+	);
+}
+
+float get_split_depth_per_meter(mat4 m) {
+	return max(length(vec3(m[0].z, m[1].z, m[2].z)), 1e-6);
+}
+
+#if defined(SHADOW_MODE_PCSS)
+#if !defined(IS_UBERSHADER)
+vec3 sample_rts_directional(float full_z) {
+	if (rts_trace_res.x <= 0.0) return vec3(1.0);
+	vec2 suv = gl_FragCoord.xy * screen_pixel_size;
+	vec2 fcoord = suv * rts_trace_res - 0.5;
+	ivec2 base = ivec2(floor(fcoord));
+	vec2 f = clamp(fcoord - vec2(base), vec2(0.0), vec2(1.0));
+	ivec2 max_idx = ivec2(rts_trace_res) - 1;
+
+	vec4 s00 = texelFetch(directional_shadow_pcss, clamp(base + ivec2(0, 0), ivec2(0), max_idx), 0);
+	vec4 s10 = texelFetch(directional_shadow_pcss, clamp(base + ivec2(1, 0), ivec2(0), max_idx), 0);
+	vec4 s01 = texelFetch(directional_shadow_pcss, clamp(base + ivec2(0, 1), ivec2(0), max_idx), 0);
+	vec4 s11 = texelFetch(directional_shadow_pcss, clamp(base + ivec2(1, 1), ivec2(0), max_idx), 0);
+
+	float tol = max(0.3, full_z * 0.12);
+	float sigma = max(0.04, full_z * 0.025);
+	float d00 = (full_z - s00.a) / sigma;
+	float d10 = (full_z - s10.a) / sigma;
+	float d01 = (full_z - s01.a) / sigma;
+	float d11 = (full_z - s11.a) / sigma;
+
+	float w00 = (s00.a >= 0.0 && abs(full_z - s00.a) < tol) ? ((1.0 - f.x) * (1.0 - f.y) * exp(-0.5 * d00 * d00)) : 0.0;
+	float w10 = (s10.a >= 0.0 && abs(full_z - s10.a) < tol) ? (      f.x  * (1.0 - f.y) * exp(-0.5 * d10 * d10)) : 0.0;
+	float w01 = (s01.a >= 0.0 && abs(full_z - s01.a) < tol) ? ((1.0 - f.x) *       f.y  * exp(-0.5 * d01 * d01)) : 0.0;
+	float w11 = (s11.a >= 0.0 && abs(full_z - s11.a) < tol) ? (      f.x  *       f.y  * exp(-0.5 * d11 * d11)) : 0.0;
+
+	float wsum = w00 + w10 + w01 + w11;
+	if (wsum > 1e-4) {
+		return (s00.rgb * w00 + s10.rgb * w10 + s01.rgb * w01 + s11.rgb * w11) / wsum;
+	}
+	return vec3(1.0);
+}
+
+float sample_rts_local(int slot, float full_z) {
+	if (slot < 0 || rts_trace_res.x <= 0.0) return 1.0;
+	int tile = slot >> 2;
+	int chan = slot & 3;
+	int tiles_x = max(int(1.0 / max(rts_tile_params.x, 0.001) + 0.5), 1);
+	ivec2 tile_origin = ivec2((tile % tiles_x) * int(rts_trace_res.x), (tile / tiles_x) * int(rts_trace_res.y));
+
+	vec2 suv = gl_FragCoord.xy * screen_pixel_size;
+	vec2 fcoord = suv * rts_trace_res - 0.5;
+	ivec2 base = ivec2(floor(fcoord));
+	vec2 f = clamp(fcoord - vec2(base), vec2(0.0), vec2(1.0));
+	ivec2 max_idx = ivec2(rts_trace_res) - 1;
+
+	ivec2 c00 = clamp(base + ivec2(0, 0), ivec2(0), max_idx);
+	ivec2 c10 = clamp(base + ivec2(1, 0), ivec2(0), max_idx);
+	ivec2 c01 = clamp(base + ivec2(0, 1), ivec2(0), max_idx);
+	ivec2 c11 = clamp(base + ivec2(1, 1), ivec2(0), max_idx);
+
+	float z00 = texelFetch(directional_shadow_pcss, c00, 0).a;
+	float z10 = texelFetch(directional_shadow_pcss, c10, 0).a;
+	float z01 = texelFetch(directional_shadow_pcss, c01, 0).a;
+	float z11 = texelFetch(directional_shadow_pcss, c11, 0).a;
+
+	float v00 = texelFetch(shadow_atlas_pcss, tile_origin + c00, 0)[chan];
+	float v10 = texelFetch(shadow_atlas_pcss, tile_origin + c10, 0)[chan];
+	float v01 = texelFetch(shadow_atlas_pcss, tile_origin + c01, 0)[chan];
+	float v11 = texelFetch(shadow_atlas_pcss, tile_origin + c11, 0)[chan];
+
+	float tol = max(0.3, full_z * 0.12);
+	float sigma = max(0.04, full_z * 0.025);
+	float d00 = (full_z - z00) / sigma;
+	float d10 = (full_z - z10) / sigma;
+	float d01 = (full_z - z01) / sigma;
+	float d11 = (full_z - z11) / sigma;
+
+	float w00 = (z00 >= 0.0 && abs(full_z - z00) < tol) ? ((1.0 - f.x) * (1.0 - f.y) * exp(-0.5 * d00 * d00)) : 0.0;
+	float w10 = (z10 >= 0.0 && abs(full_z - z10) < tol) ? (      f.x  * (1.0 - f.y) * exp(-0.5 * d10 * d10)) : 0.0;
+	float w01 = (z01 >= 0.0 && abs(full_z - z01) < tol) ? ((1.0 - f.x) *       f.y  * exp(-0.5 * d01 * d01)) : 0.0;
+	float w11 = (z11 >= 0.0 && abs(full_z - z11) < tol) ? (      f.x  *       f.y  * exp(-0.5 * d11 * d11)) : 0.0;
+
+	float wsum = w00 + w10 + w01 + w11;
+	if (wsum > 1e-4) {
+		return (v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11) / wsum;
+	}
+	return 1.0;
+}
+#endif
+
+// depth_mode: 0 = Directional (orthographic linear), 1 = Omni (linear dist/range), 2 = Spot (perspective NDC)
+float sample_shadow_pcss(highp sampler2D shadow, vec2 shadow_pixel_size, vec2 pos, float depth, vec4 clamp_rect, float light_size, vec2 search_radius_uv, vec2 penumbra_scale_uv, int depth_mode, float shadow_dither_mode, float shadow_temporal_offset) {
+#if defined(IS_UBERSHADER)
+	return 1.0;
+#else
+	vec2 tex_size = 1.0 / shadow_pixel_size;
+	vec2 min_uv = clamp_rect.xy + shadow_pixel_size * 1.5;
+	vec2 max_uv = clamp_rect.xy + clamp_rect.zw - shadow_pixel_size * 1.5;
+	if (min_uv.x > max_uv.x) {
+		min_uv.x = max_uv.x = clamp_rect.x + clamp_rect.z * 0.5;
+	}
+	if (min_uv.y > max_uv.y) {
+		min_uv.y = max_uv.y = clamp_rect.y + clamp_rect.w * 0.5;
+	}
+
+	if (light_size < 0.001) {
+		vec2 suv = clamp(pos, min_uv, max_uv);
+		return (depth <= textureLod(shadow, suv, 0.0).r) ? 1.0 : 0.0;
+	}
+
+#ifdef SHADOW_USE_DITHERING
+	float dither_val = get_shadow_dither(gl_FragCoord.xy, shadow_dither_mode, shadow_temporal_offset);
+	vec2 dither = (-vec2(0.5) + dither_val) * shadow_pixel_size;
+	pos += dither;
+#endif
+
+	float noise_angle = get_shadow_dither(gl_FragCoord.xy, shadow_dither_mode, shadow_temporal_offset) * 6.28318530718;
+	float s_noise = sin(noise_angle);
+	float c_noise = cos(noise_angle);
+	mat2 rot = mat2(c_noise, -s_noise, s_noise, c_noise);
+
+	const vec2 pcss_disk[16] = vec2[](
+		vec2( 0.176777,  0.000000),
+		vec2(-0.225634,  0.206936),
+		vec2( 0.034729, -0.393770),
+		vec2( 0.289223,  0.367131),
+		vec2(-0.510742, -0.142758),
+		vec2( 0.496353, -0.312516),
+		vec2(-0.147551,  0.620031),
+		vec2(-0.342694, -0.592412),
+		vec2( 0.658785,  0.311739),
+		vec2(-0.632419,  0.440808),
+		vec2( 0.270948, -0.763554),
+		vec2( 0.337721,  0.777639),
+		vec2(-0.838041, -0.351613),
+		vec2( 0.888642, -0.256480),
+		vec2(-0.525695,  0.805860),
+		vec2(-0.044530, -0.999008)
+	);
+
+	// 1. Blocker Search (driven by PCSS light size in shadow UV space)
+	vec2 search_radius = min(search_radius_uv, clamp_rect.zw * 0.12);
+	float blocker_sum = 0.0;
+	float blocker_weight_sum = 0.0;
+
+	float z_center = textureLod(shadow, clamp(pos, min_uv, max_uv), 0.0).r;
+	if (z_center < depth) {
+		blocker_sum += z_center * 1.5;
+		blocker_weight_sum += 1.5;
+	}
+
+	for (int i = 0; i < 16; i++) {
+		vec2 suv = clamp(pos + (rot * pcss_disk[i]) * search_radius, min_uv, max_uv);
+		float z = textureLod(shadow, suv, 0.0).r;
+		if (z < depth) {
+			float w = 1.0 - float(i) * (0.6 / 15.0);
+			blocker_sum += z * w;
+			blocker_weight_sum += w;
+		}
+	}
+
+	if (blocker_weight_sum < 0.001) {
+		return 1.0;
+	}
+
+	// 2. Penumbra Estimation
+	float avg_blocker_depth = blocker_sum / blocker_weight_sum;
+	float penumbra = 0.0;
+	if (depth_mode == 0) {
+		penumbra = max(depth - avg_blocker_depth, 0.0);
+	} else if (depth_mode == 1) {
+		penumbra = clamp((depth - avg_blocker_depth) / max(avg_blocker_depth, 0.01), 0.0, 2.0);
+	} else {
+		penumbra = clamp((depth - avg_blocker_depth) / max(1.0 - avg_blocker_depth, 0.01), 0.0, 2.0);
+	}
+	vec2 filter_radius = min(penumbra * penumbra_scale_uv, search_radius);
+
+	// 3. Variable-Radius PCF with 2x2 Bilinear Depth Comparison
+	float shadow_sum = 0.0;
+	for (int i = 0; i < 16; i++) {
+		vec2 suv = clamp(pos + (rot * pcss_disk[i]) * filter_radius, min_uv, max_uv);
+		vec2 texel_pos = suv * tex_size - 0.5;
+		vec2 f = fract(texel_pos);
+		vec2 gather_uv = (floor(texel_pos) + 1.0) * shadow_pixel_size;
+		vec4 depths = textureGather(shadow, gather_uv, 0);
+		vec4 vis = step(vec4(depth), depths);
+		shadow_sum += mix(mix(vis.w, vis.z, f.x), mix(vis.x, vis.y, f.x), f.y);
+	}
+
+	return shadow_sum * (1.0 / 16.0);
+#endif // IS_UBERSHADER
+}
+
+float sample_shadow(highp sampler2D shadow, vec2 shadow_pixel_size, vec2 pos, float depth, vec4 clamp_rect, float shadow_blur, float shadow_dither_mode, float shadow_temporal_offset) {
+	vec2 light_uv = clamp_rect.zw * (0.012 * shadow_blur);
+	return sample_shadow_pcss(shadow, shadow_pixel_size, pos, depth, clamp_rect, shadow_blur, light_uv, light_uv, 1, shadow_dither_mode, shadow_temporal_offset);
+}
+#else
 float sample_shadow(highp sampler2DShadow shadow, vec2 shadow_pixel_size, vec2 pos, float depth, vec4 clamp_rect, float shadow_blur, float shadow_dither_mode, float shadow_temporal_offset) {
 #if defined(IS_UBERSHADER)
 	return 1.0;
@@ -1837,17 +2090,24 @@ float sample_shadow(highp sampler2DShadow shadow, vec2 shadow_pixel_size, vec2 p
         return textureProj(shadow, vec4(pos, depth, 1.0));
     }
 
-    shadow_pixel_size *= shadow_blur;
+	vec2 inv_tex_size = 1.0 / vec2(textureSize(shadow, 0));
+	vec2 min_uv = clamp_rect.xy + inv_tex_size * 0.5;
+	vec2 max_uv = clamp_rect.xy + clamp_rect.zw - inv_tex_size * 0.5;
+	if (min_uv.x > max_uv.x) {
+		min_uv.x = max_uv.x = clamp_rect.x + clamp_rect.z * 0.5;
+	}
+	if (min_uv.y > max_uv.y) {
+		min_uv.y = max_uv.y = clamp_rect.y + clamp_rect.w * 0.5;
+	}
 
-    // Dynamically adjust depth for tilted surfaces based on depth derivatives.
-    // Flat surfaces get ~0 bias (no peter panning); steep surfaces get enough bias to stop PCF acne.
-//     float slope_bias = clamp(max(fwidth(depth), max(abs(dFdx(depth)), abs(dFdy(depth)))), 0.0, 0.002);
-//     depth -= slope_bias * (1.0 + shadow_blur * 0.5);
+    shadow_pixel_size *= shadow_blur;
 
 #ifdef SHADOW_USE_DITHERING
 	float dither_val = get_shadow_dither(gl_FragCoord.xy, shadow_dither_mode, shadow_temporal_offset);
 	vec2 dither = (-vec2(0.5) + dither_val) * shadow_pixel_size;
-	pos += dither;
+	pos = clamp(pos + dither, min_uv, max_uv);
+#else
+	pos = clamp(pos, min_uv, max_uv);
 #endif
 
 	float avg = textureProj(shadow, vec4(pos, depth, 1.0));
@@ -1855,10 +2115,10 @@ float sample_shadow(highp sampler2DShadow shadow, vec2 shadow_pixel_size, vec2 p
 #ifdef SHADOW_MODE_PCF_LOW //ubershader-runtime
 #ifdef SHADOW_MODE_PCF_HIGH //ubershader-runtime
 	// PCF25 (highest quality).
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x * 3.0, 0.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x * 3.0, 0.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(0.0, shadow_pixel_size.y * 3.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(0.0, -shadow_pixel_size.y * 3.0), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x * 3.0, 0.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x * 3.0, 0.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(0.0, shadow_pixel_size.y * 3.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(0.0, -shadow_pixel_size.y * 3.0), min_uv, max_uv), depth, 1.0));
 	// Early bail if distant samples are fully shaded (or none are shaded) to improve performance.
 	if (avg <= 0.000001) {
 		// None shaded at all.
@@ -1868,29 +2128,29 @@ float sample_shadow(highp sampler2DShadow shadow, vec2 shadow_pixel_size, vec2 p
 		return 1.0;
 	}
 
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x, 0.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x, 0.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(0.0, shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(0.0, -shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x, shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x, shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x, -shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x, -shadow_pixel_size.y), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x, 0.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x, 0.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(0.0, shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(0.0, -shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x, shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x, shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x, -shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x, -shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
 
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x * 2.0, 0.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x * 2.0, 0.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(0.0, shadow_pixel_size.y * 2.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(0.0, -shadow_pixel_size.y * 2.0), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x * 2.0, 0.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x * 2.0, 0.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(0.0, shadow_pixel_size.y * 2.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(0.0, -shadow_pixel_size.y * 2.0), min_uv, max_uv), depth, 1.0));
 
 	// Outer ring (excluding the points at each end).
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x * 2.0, -shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x * 2.0, -shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x * 2.0, shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x * 2.0, shadow_pixel_size.y), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x, -shadow_pixel_size.y * 2.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x, -shadow_pixel_size.y * 2.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x, shadow_pixel_size.y * 2.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x, shadow_pixel_size.y * 2.0), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x * 2.0, -shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x * 2.0, -shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x * 2.0, shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x * 2.0, shadow_pixel_size.y), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x, -shadow_pixel_size.y * 2.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x, -shadow_pixel_size.y * 2.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x, shadow_pixel_size.y * 2.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x, shadow_pixel_size.y * 2.0), min_uv, max_uv), depth, 1.0));
 	return avg * (1.0 / 25.0);
 #endif //ubershader-runtime
 #endif //ubershader-runtime
@@ -1899,10 +2159,10 @@ float sample_shadow(highp sampler2DShadow shadow, vec2 shadow_pixel_size, vec2 p
 #ifndef SHADOW_MODE_PCF_LOW //ubershader-runtime
 #ifdef SHADOW_MODE_PCF_HIGH //ubershader-runtime
 	// PCF13 (high quality)
-	avg += textureProj(shadow, vec4(pos + vec2(shadow_pixel_size.x * 2.0, 0.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(-shadow_pixel_size.x * 2.0, 0.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(0.0, shadow_pixel_size.y * 2.0), depth, 1.0));
-	avg += textureProj(shadow, vec4(pos + vec2(0.0, -shadow_pixel_size.y * 2.0), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(shadow_pixel_size.x * 2.0, 0.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(-shadow_pixel_size.x * 2.0, 0.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(0.0, shadow_pixel_size.y * 2.0), min_uv, max_uv), depth, 1.0));
+	avg += textureProj(shadow, vec4(clamp(pos + vec2(0.0, -shadow_pixel_size.y * 2.0), min_uv, max_uv), depth, 1.0));
 	// Early bail if distant samples are fully shaded (or none are shaded) to improve performance.
 	if (avg <= 0.000001) {
 		return 0.0;
@@ -1910,11 +2170,13 @@ float sample_shadow(highp sampler2DShadow shadow, vec2 shadow_pixel_size, vec2 p
 		return 1.0;
 	}
 
+	vec2 gather_min = clamp_rect.xy + inv_tex_size;
+	vec2 gather_max = clamp_rect.xy + clamp_rect.zw - inv_tex_size;
 	// Gather the 3x3 inner neighborhood using four 2x2 textureGather calls.
-	vec4 g0 = textureGather(shadow, pos + vec2(-0.5, -0.5) * shadow_pixel_size, depth);
-	vec4 g1 = textureGather(shadow, pos + vec2( 0.5, -0.5) * shadow_pixel_size, depth);
-	vec4 g2 = textureGather(shadow, pos + vec2(-0.5,  0.5) * shadow_pixel_size, depth);
-	vec4 g3 = textureGather(shadow, pos + vec2( 0.5,  0.5) * shadow_pixel_size, depth);
+	vec4 g0 = textureGather(shadow, clamp(pos + vec2(-0.5, -0.5) * shadow_pixel_size, gather_min, gather_max), depth);
+	vec4 g1 = textureGather(shadow, clamp(pos + vec2( 0.5, -0.5) * shadow_pixel_size, gather_min, gather_max), depth);
+	vec4 g2 = textureGather(shadow, clamp(pos + vec2(-0.5,  0.5) * shadow_pixel_size, gather_min, gather_max), depth);
+	vec4 g3 = textureGather(shadow, clamp(pos + vec2( 0.5,  0.5) * shadow_pixel_size, gather_min, gather_max), depth);
 
 	avg += dot(g0, vec4(1.0)) + dot(g1, vec4(1.0)) + dot(g2, vec4(1.0)) + dot(g3, vec4(1.0));
 
@@ -1954,7 +2216,7 @@ float sample_shadow(highp sampler2DShadow shadow, vec2 shadow_pixel_size, vec2 p
 	// 12 distributed taps
 	for (int i = 0; i < 12; i++) {
 		vec2 sample_offset = (rot * vogel_samples[i]) * shadow_pixel_size;
-		total_shadow += textureProj(shadow, vec4(pos + sample_offset, depth, 1.0));
+		total_shadow += textureProj(shadow, vec4(clamp(pos + sample_offset, min_uv, max_uv), depth, 1.0));
 	}
 
 	// Average 13 total samples (1 center + 12 taps)
@@ -1964,37 +2226,31 @@ float sample_shadow(highp sampler2DShadow shadow, vec2 shadow_pixel_size, vec2 p
 
 #ifndef SHADOW_MODE_PCF_LOW //ubershader-runtime
 #ifndef SHADOW_MODE_PCF_HIGH //ubershader-runtime
+	// AAPCF: Anti-aliased hard shadow edge reconstruction (no penumbra softening)
+	vec2 radius = inv_tex_size * 1.35;
 
-    vec2 tex_size = vec2(textureSize(shadow, 0));
-    vec2 inv_tex_size = 1.0 / tex_size;
+	const vec2 hex_taps[6] = vec2[](
+		vec2( 0.965926,  0.258819),
+		vec2( 0.258819,  0.965926),
+		vec2(-0.707107,  0.707107),
+		vec2(-0.965926, -0.258819),
+		vec2(-0.258819, -0.965926),
+		vec2( 0.707107, -0.707107)
+	);
 
-    float blur_radius = 2.0;
-    vec2 radius = inv_tex_size * blur_radius;
+	float shadow_val = avg * 3.0;
+	for (int i = 0; i < 6; i++) {
+		vec2 suv = clamp(pos + hex_taps[i] * radius, min_uv, max_uv);
+		shadow_val += textureProj(shadow, vec4(suv, depth, 1.0));
+	}
+	shadow_val *= (1.0 / 9.0);
 
-    const int SAMPLES = 6;
-    const float GOLDEN_ANGLE = 2.3999632; // ~137.5 degrees
-
-    float shadow_val = 0.0;
-    for (int i = 0; i < SAMPLES; i++) {
-        // Distribute taps evenly by area across the disk
-        float r = sqrt((float(i) + 0.5) / float(SAMPLES));
-        float theta = float(i) * GOLDEN_ANGLE;
-        vec2 tap = vec2(cos(theta), sin(theta)) * r;
-
-        shadow_val += textureProj(shadow, vec4(pos + tap * radius, depth, 1.0));
-    }
-    shadow_val /= float(SAMPLES);
-
-    // Threshold using screen-space width for that crisp Illustrator/vector line
-    float dist = shadow_val - 0.5;
-    float fw = max(fwidth(shadow_val), 0.001);
-
-    return smoothstep(-fw, fw, dist);
-
+	return smoothstep(0.35, 0.65, shadow_val);
 #endif //ubershader-runtime
 #endif //ubershader-runtime
 #endif // !IS_UBERSHADER
 }
+#endif // SHADOW_MODE_PCSS
 
 #ifdef RENDER_DEPTH_DUAL_PARABOLOID //ubershader-skip
 
@@ -2019,7 +2275,8 @@ void light_process_omni(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 bi
 	vec3 local_light_rel_vec = -(omni_lights[idx].light_inverse_matrix * vec4(vertex, 1.0)).xyz;
 
 	float sq_length = max(max(abs(local_light_rel_vec.x), abs(local_light_rel_vec.y)), abs(local_light_rel_vec.z));
-	float light_length = mix(length(local_light_rel_vec), sq_length, omni_lights[idx].shadow_extra_params.y);
+	float omni_is_square = float(int(omni_lights[idx].shadow_extra_params.y + 0.5) & 1);
+	float light_length = mix(length(local_light_rel_vec), sq_length, omni_is_square);
 
 	float normalized_distance = light_length * omni_lights[idx].light_pos_inv_radius.w;
 	float omni_attenuation;
@@ -2080,43 +2337,58 @@ void light_process_omni(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 bi
 #ifdef USE_SHADOW //ubershader-runtime
 
 	if (omni_lights[idx].light_params.w > 0.5) {
-		// there is a shadowmap
-		float NdotL_omni = max(dot(normal, normalize(light_rel_vec)), 0.0);
-		float slope_factor_omni = clamp(1.0 - NdotL_omni, 0.0, 1.0);
-		vec3 omni_shadow_vertex = vertex + normal * (0.02 * slope_factor_omni);
+#if defined(SHADOW_MODE_PCSS)
+		if (use_rt_shadows) {
+			int rts_slot = int(omni_lights[idx].light_projector_params.x + 0.5);
+			shadow = sample_rts_local(rts_slot, -vertex.z);
+		} else
+#endif
+		{
+			// there is a shadowmap
+			float NdotL_omni = max(dot(normal, normalize(light_rel_vec)), 0.0);
+			float slope_factor_omni = clamp(1.0 - NdotL_omni, 0.0, 1.0);
+			vec3 omni_shadow_vertex = vertex + normal * (0.02 * slope_factor_omni);
 
-		highp vec3 splane = (omni_lights[idx].shadow_matrix * vec4(omni_shadow_vertex, 1.0)).xyz;
-		float shadow_len = length(splane); // MUST strictly be Euclidean distance!
-		splane = normalize(splane);
-		vec4 clamp_rect = omni_lights[idx].light_clamp;
+			highp vec3 splane = (omni_lights[idx].shadow_matrix * vec4(omni_shadow_vertex, 1.0)).xyz;
+			float shadow_len = length(splane); // MUST strictly be Euclidean distance!
+			splane = normalize(splane);
+			vec4 clamp_rect = omni_lights[idx].light_clamp;
 
-		if (splane.z >= 0.0) {
-			splane.z += 1.0;
+			if (splane.z >= 0.0) {
+				splane.z += 1.0;
+				clamp_rect.y += clamp_rect.w;
 
-			clamp_rect.y += clamp_rect.w;
+			} else {
+				splane.z = 1.0 - splane.z;
+			}
 
-		} else {
-			splane.z = 1.0 - splane.z;
-		}
+			splane.xy /= splane.z;
+			splane.xy = splane.xy * 0.5 + 0.5;
+			splane.z = shadow_len * omni_lights[idx].light_pos_inv_radius.w;
 
-		splane.xy /= splane.z;
-		splane.xy = splane.xy * 0.5 + 0.5;
-		splane.z = shadow_len * omni_lights[idx].light_pos_inv_radius.w;
+			splane.xy = clamp_rect.xy + splane.xy * clamp_rect.zw;
+			omni_shadow_coords = vec4(splane, 1.0);
+#if defined(SHADOW_MODE_PCSS)
+			vec2 omni_uv_per_rad = clamp_rect.zw * 0.25;
+			float omni_ang_denom = max(shadow_len, 0.25);
+			vec2 omni_search_uv = omni_uv_per_rad * (0.18 * omni_blur / omni_ang_denom);
+			vec2 omni_penumbra_uv = omni_uv_per_rad * (0.12 * omni_blur / omni_ang_denom);
+			shadow = sample_shadow_pcss(shadow_atlas, shadow_atlas_pixel_size, splane.xy, splane.z, clamp_rect, omni_blur, omni_search_uv, omni_penumbra_uv, 1, omni_lights[idx].shadow_extra_params.z, omni_lights[idx].shadow_extra_params.w);
+#else
+			shadow = sample_shadow(shadow_atlas, shadow_atlas_pixel_size, splane.xy, splane.z, clamp_rect, omni_blur, omni_lights[idx].shadow_extra_params.z, omni_lights[idx].shadow_extra_params.w);
+#endif
 
-		splane.xy = clamp_rect.xy + splane.xy * clamp_rect.zw;
-		omni_shadow_coords = vec4(splane, 1.0);
-		shadow = sample_shadow(shadow_atlas, shadow_atlas_pixel_size, splane.xy, splane.z, clamp_rect, omni_blur, omni_lights[idx].shadow_extra_params.z, omni_lights[idx].shadow_extra_params.w);
-
-		// Bypass shadow darkening in cube corners outside the dual-paraboloid mapping range.
-		shadow = mix(shadow, 1.0, smoothstep(0.98, 1.0, splane.z) * omni_lights[idx].shadow_extra_params.y);
+			// Bypass shadow darkening in cube corners outside the dual-paraboloid mapping range.
+			shadow = mix(shadow, 1.0, smoothstep(0.98, 1.0, splane.z) * omni_is_square);
 
 #ifdef USE_CONTACT_SHADOWS //ubershader-runtime
 
-		if (shadow > 0.01 && omni_lights[idx].shadow_color_contact.a > 0.0) {
-			float contact_shadow = contact_shadow_compute(vertex, normal, normalize(light_rel_vec), min(light_length, omni_lights[idx].shadow_color_contact.a));
-			shadow = min(shadow, contact_shadow);
-		}
+			if (shadow > 0.01 && omni_lights[idx].shadow_color_contact.a > 0.0) {
+				float contact_shadow = contact_shadow_compute(vertex, normal, normalize(light_rel_vec), min(light_length, omni_lights[idx].shadow_color_contact.a));
+				shadow = min(shadow, contact_shadow);
+			}
 #endif //ubershader-runtime
+		}
 		light_attenuation *= mix(omni_lights[idx].shadow_color_contact.rgb, vec3(1.0), shadow);
 	}
 #endif //USE_SHADOW //ubershader-runtime
@@ -2149,10 +2421,17 @@ void light_process_omni(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 bi
 
 void light_process_spot(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 binormal, vec3 tangent, vec3 albedo, vec3 transmission, float roughness, float metallic, float specular, float rim, float rim_tint, float clearcoat, float clearcoat_gloss, float anisotropy, float p_blob_intensity, inout vec3 diffuse_light, inout vec3 specular_light, inout float alpha) {
 #if !defined(IS_UBERSHADER)
+	int shape_flags = int(spot_lights[idx].shadow_extra_params.y + 0.5);
+	float is_square = float(shape_flags & 1);
+	float is_tube = float((shape_flags >> 1) & 1);
+
 	vec3 light_rel_vec = spot_lights[idx].light_pos_inv_radius.xyz - vertex;
 	vec3 local_light_rel_vec = -(spot_lights[idx].light_inverse_matrix * vec4(vertex, 1.0)).xyz;
+	vec3 L = -local_light_rel_vec;
 
-	float light_length = length(local_light_rel_vec);
+	if (is_tube > 0.5 && L.z >= -0.0001) return;
+
+	float light_length = mix(length(local_light_rel_vec), max(-L.z, 0.0), is_tube);
 	float normalized_distance = light_length * spot_lights[idx].light_pos_inv_radius.w;
 	float spot_attenuation;
 	if (normalized_distance < 1.0) {
@@ -2167,28 +2446,36 @@ void light_process_spot(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 bi
 
 	if (spot_attenuation <= 0.0001) return;
 
-	// Spot cone / angular attenuation
+	// Spot cone / tube angular attenuation
 	vec3 spot_dir = vec3(0.0, 0.0, -1.0);
 	float spot_cutoff = spot_lights[idx].light_params.y;
-	vec3 L = -local_light_rel_vec;
+	float tan_angle = sqrt(max(0.0, 1.0 - spot_cutoff * spot_cutoff)) / max(0.001, spot_cutoff);
 
-	// Circular spot rim
-	float scos_circ = max(dot(normalize(L), spot_dir), spot_cutoff);
-	float spot_rim_circ = max(0.0001, (1.0 - scos_circ) / (1.0 - spot_cutoff));
-
-	// Square spot rim (True square boundary, 0 diagonal creases, 0 crosshair)
+	float spot_rim_circ = 1.0;
 	float spot_rim_sq = 1.0;
 	if (L.z < -0.0001) {
-		float tan_angle = sqrt(max(0.0, 1.0 - spot_cutoff * spot_cutoff)) / max(0.001, spot_cutoff);
-		vec2 uv = L.xy / (-L.z * tan_angle);
-		if (max(abs(uv.x), abs(uv.y)) <= 1.0) {
-			vec2 uv2 = uv * uv;
-			spot_rim_sq = max(0.0001, uv2.x + uv2.y - uv2.x * uv2.y);
+		if (is_tube > 0.5) {
+			vec2 uv = L.xy / max(0.0001, tan_angle);
+			spot_rim_circ = clamp(dot(uv, uv), 0.0001, 1.0);
+			if (max(abs(uv.x), abs(uv.y)) <= 1.0) {
+				vec2 uv2 = uv * uv;
+				spot_rim_sq = max(0.0001, uv2.x + uv2.y - uv2.x * uv2.y);
+			}
+		} else {
+			float scos_circ = max(dot(normalize(L), spot_dir), spot_cutoff);
+			spot_rim_circ = max(0.0001, (1.0 - scos_circ) / (1.0 - spot_cutoff));
+
+			vec2 uv = L.xy / (-L.z * tan_angle);
+			if (max(abs(uv.x), abs(uv.y)) <= 1.0) {
+				vec2 uv2 = uv * uv;
+				spot_rim_sq = max(0.0001, uv2.x + uv2.y - uv2.x * uv2.y);
+			}
 		}
 	}
 
-	float spot_rim = mix(spot_rim_circ, spot_rim_sq, spot_lights[idx].shadow_extra_params.y);
+	float spot_rim = mix(spot_rim_circ, spot_rim_sq, is_square);
 	spot_attenuation *= 1.0 - pow(spot_rim, spot_lights[idx].light_params.x);
+	if (spot_attenuation <= 0.0001) return;
 	vec3 light_attenuation = vec3(spot_attenuation);
 
 	int spot_tex_layer = int(spot_lights[idx].light_projector_params.y + 0.5);
@@ -2209,7 +2496,7 @@ void light_process_spot(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 bi
 		if (dist_z > 0.001) {
 			float spot_cutoff_v = spot_lights[idx].light_params.y;
 			float tan_angle = max(0.001, sqrt(max(0.0, 1.0 - spot_cutoff_v * spot_cutoff_v)) / max(0.001, spot_cutoff_v));
-			vec2 proj_coords = vec2(-local_light_rel_vec.x, -local_light_rel_vec.y) / (dist_z * tan_angle);
+			vec2 proj_coords = vec2(-local_light_rel_vec.x, -local_light_rel_vec.y) / (mix(dist_z, 1.0, is_tube) * tan_angle);
 			vec2 tex_uv = proj_coords * 0.5 + 0.5;
 			tex_uv = transform_projector_uv(tex_uv, spot_lights[idx].light_projector_uv_xform.xy, spot_lights[idx].light_projector_uv_xform.zw, spot_lights[idx].light_projector_extra.x);
 			bool repeat = spot_lights[idx].light_projector_extra.z > 0.5;
@@ -2227,7 +2514,11 @@ void light_process_spot(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 bi
 		}
 	}
 
+#if defined(SHADOW_MODE_PCSS)
 	float spot_blur = spot_lights[idx].shadow_extra_params.x;
+#else
+	float spot_blur = spot_lights[idx].shadow_extra_params.x * 2.0;
+#endif
 	if (spot_proj_blur_map && has_spot_proj) {
 		float blur_val = spot_in_bounds ? spot_proj_mask : 0.0;
 		if (spot_proj_invert_blur) {
@@ -2238,27 +2529,48 @@ void light_process_spot(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 bi
 
     float shadow = 1.0;
 	vec4 spot_shadow_coords = vec4(0.0);
+	vec3 light_dir_to_src = normalize(mix(normalize(light_rel_vec), -spot_lights[idx].light_direction_attenuation.xyz, is_tube));
 
 #if !defined(SHADOWS_DISABLED)
 #ifdef USE_SHADOW //ubershader-runtime
+
 	if (spot_lights[idx].light_params.w > 0.5) {
-		// there is a shadowmap
-		float NdotL_spot = max(dot(normal, normalize(light_rel_vec)), 0.0);
-		float slope_factor_spot = clamp(1.0 - NdotL_spot, 0.0, 1.0);
-		vec3 spot_shadow_vertex = vertex + normal * (0.02 * slope_factor_spot);
+#if defined(SHADOW_MODE_PCSS)
+		if (use_rt_shadows) {
+			int rts_slot = int(spot_lights[idx].light_projector_params.x + 0.5);
+			shadow = sample_rts_local(rts_slot, -vertex.z);
+		} else
+#endif
+		{
+			// there is a shadowmap
+			float NdotL_spot = max(dot(normal, light_dir_to_src), 0.0);
+			float slope_factor_spot = clamp(1.0 - NdotL_spot, 0.0, 1.0);
+			vec3 spot_shadow_vertex = vertex + normal * (0.02 * slope_factor_spot);
 
-		highp vec4 splane = (spot_lights[idx].shadow_matrix * vec4(spot_shadow_vertex, 1.0));
-		splane.xyz /= splane.w;
-		spot_shadow_coords = vec4(splane.xyz, 1.0);
+			highp vec4 splane = (spot_lights[idx].shadow_matrix * vec4(spot_shadow_vertex, 1.0));
+			splane.xyz /= splane.w;
+			spot_shadow_coords = vec4(splane.xyz, 1.0);
 
-		shadow = sample_shadow(shadow_atlas, shadow_atlas_pixel_size, splane.xy, splane.z, spot_lights[idx].light_clamp, spot_blur, spot_lights[idx].shadow_extra_params.z, spot_lights[idx].shadow_extra_params.w);
+#if defined(SHADOW_MODE_PCSS)
+			float spot_dist_z = mix(max(local_light_rel_vec.z, 0.05), 1.0, is_tube);
+			float spot_cutoff_s = spot_lights[idx].light_params.y;
+			float spot_tan_s = max(0.001, sqrt(max(0.0, 1.0 - spot_cutoff_s * spot_cutoff_s)) / max(0.001, spot_cutoff_s));
+			vec2 spot_uv_per_meter = spot_lights[idx].light_clamp.zw / (2.0 * spot_dist_z * spot_tan_s);
+			vec2 spot_search_uv = spot_uv_per_meter * (0.18 * spot_blur);
+			vec2 spot_penumbra_uv = spot_uv_per_meter * (0.12 * spot_blur);
+			int pcss_depth_mode = (is_tube > 0.5) ? 0 : 2;
+			shadow = sample_shadow_pcss(shadow_atlas, shadow_atlas_pixel_size, splane.xy, splane.z, spot_lights[idx].light_clamp, spot_blur, spot_search_uv, spot_penumbra_uv, pcss_depth_mode, spot_lights[idx].shadow_extra_params.z, spot_lights[idx].shadow_extra_params.w);
+#else
+			shadow = sample_shadow(shadow_atlas, shadow_atlas_pixel_size, splane.xy, splane.z, spot_lights[idx].light_clamp, spot_blur, spot_lights[idx].shadow_extra_params.z, spot_lights[idx].shadow_extra_params.w);
+#endif
 
 #ifdef USE_CONTACT_SHADOWS //ubershader-runtime
-		if (shadow > 0.01 && spot_lights[idx].shadow_color_contact.a > 0.0) {
-			float contact_shadow = contact_shadow_compute(vertex, normal, normalize(light_rel_vec), min(light_length, spot_lights[idx].shadow_color_contact.a));
-			shadow = min(shadow, contact_shadow);
-		}
+			if (shadow > 0.01 && spot_lights[idx].shadow_color_contact.a > 0.0) {
+				float contact_shadow = contact_shadow_compute(vertex, normal, light_dir_to_src, min(light_length, spot_lights[idx].shadow_color_contact.a));
+				shadow = min(shadow, contact_shadow);
+			}
 #endif //ubershader-runtime
+		}
 		light_attenuation *= mix(spot_lights[idx].shadow_color_contact.rgb, vec3(1.0), shadow);
 	}
 #endif //USE_SHADOW //ubershader-runtime
@@ -2289,7 +2601,7 @@ void light_process_spot(int idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 bi
 		return;
 	}
 
-	light_compute(normal, normalize(light_rel_vec), eye_vec, binormal, tangent, light_color, light_attenuation, albedo, transmission, spot_lights[idx].light_params.z * p_blob_intensity, roughness, metallic, specular, rim * spot_attenuation, rim_tint, clearcoat, clearcoat_gloss, anisotropy, diffuse_light, specular_light, alpha);
+	light_compute(normal, light_dir_to_src, eye_vec, binormal, tangent, light_color, light_attenuation, albedo, transmission, spot_lights[idx].light_params.z * p_blob_intensity, roughness, metallic, specular, rim * spot_attenuation, rim_tint, clearcoat, clearcoat_gloss, anisotropy, diffuse_light, specular_light, alpha);
 #endif // !IS_UBERSHADER
 }
 
@@ -3052,6 +3364,17 @@ FRAGMENT_SHADER_CODE
 
 	float depth_z = -vertex.z;
 #ifdef LIGHT_DIRECTIONAL_SHADOW //ubershader-runtime
+#if defined(SHADOW_MODE_PCSS)
+	if (use_rt_shadows) {
+		vec3 rts_shadow = sample_rts_directional(depth_z);
+		shadow = dot(rts_shadow, vec3(0.2126, 0.7152, 0.0722));
+		float fade_end_dist = max(shadow_split_offsets.w, 0.001);
+		float fade_start_dist = clamp(abs(fade_from), 0.0, fade_end_dist - 0.001);
+		float pssm_fade = smoothstep(fade_start_dist, fade_end_dist, depth_z);
+		light_attenuation = mix(mix(shadow_color_contact.rgb, light_attenuation, rts_shadow), light_attenuation, pssm_fade);
+	} else
+#endif
+	{
 #if !defined(SHADOWS_DISABLED)
 
 	float value;
@@ -3070,10 +3393,16 @@ FRAGMENT_SHADER_CODE
 #endif //LIGHT_USE_PSSM4 //ubershader-runtime
 	if (depth_z < value) {
 		vec3 pssm_coord;
+		vec4 dir_clamp = light_clamp;
+		vec2 dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix1);
+		float dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix1);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-skip
 		float pssm_blend;
 		vec3 pssm_coord2;
+		vec4 dir_clamp2 = light_clamp;
+		vec2 dir_uv_per_meter2 = vec2(0.0);
+		float dir_depth_per_meter2 = 1.0;
 		bool use_blend = true;
 #endif //ubershader-skip
 
@@ -3083,21 +3412,33 @@ FRAGMENT_SHADER_CODE
 			if (depth_z < shadow_split_offsets.x) {
 				highp vec4 splane = (shadow_matrix1 * vec4(vertex, 1.0));
 				pssm_coord = splane.xyz / splane.w;
+				dir_clamp = vec4(light_clamp.xy - light_clamp.zw, light_clamp.zw);
+				dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix1);
+				dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix1);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 
 				splane = (shadow_matrix2 * vec4(vertex, 1.0));
 				pssm_coord2 = splane.xyz / splane.w;
+				dir_clamp2 = vec4(light_clamp.x, light_clamp.y - light_clamp.w, light_clamp.zw);
+				dir_uv_per_meter2 = get_split_uv_per_meter(shadow_matrix2);
+				dir_depth_per_meter2 = get_split_depth_per_meter(shadow_matrix2);
 				pssm_blend = smoothstep(0.0, shadow_split_offsets.x, depth_z);
 #endif //ubershader-runtime
 
 			} else {
 				highp vec4 splane = (shadow_matrix2 * vec4(vertex, 1.0));
 				pssm_coord = splane.xyz / splane.w;
+				dir_clamp = vec4(light_clamp.x, light_clamp.y - light_clamp.w, light_clamp.zw);
+				dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix2);
+				dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix2);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 				splane = (shadow_matrix3 * vec4(vertex, 1.0));
 				pssm_coord2 = splane.xyz / splane.w;
+				dir_clamp2 = vec4(light_clamp.x - light_clamp.z, light_clamp.y, light_clamp.zw);
+				dir_uv_per_meter2 = get_split_uv_per_meter(shadow_matrix3);
+				dir_depth_per_meter2 = get_split_depth_per_meter(shadow_matrix3);
 				pssm_blend = smoothstep(shadow_split_offsets.x, shadow_split_offsets.y, depth_z);
 #endif //ubershader-runtime
 			}
@@ -3105,16 +3446,25 @@ FRAGMENT_SHADER_CODE
 			if (depth_z < shadow_split_offsets.z) {
 				highp vec4 splane = (shadow_matrix3 * vec4(vertex, 1.0));
 				pssm_coord = splane.xyz / splane.w;
+				dir_clamp = vec4(light_clamp.x - light_clamp.z, light_clamp.y, light_clamp.zw);
+				dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix3);
+				dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix3);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 				splane = (shadow_matrix4 * vec4(vertex, 1.0));
 				pssm_coord2 = splane.xyz / splane.w;
+				dir_clamp2 = light_clamp;
+				dir_uv_per_meter2 = get_split_uv_per_meter(shadow_matrix4);
+				dir_depth_per_meter2 = get_split_depth_per_meter(shadow_matrix4);
 				pssm_blend = smoothstep(shadow_split_offsets.y, shadow_split_offsets.z, depth_z);
 #endif //ubershader-runtime
 
 			} else {
 				highp vec4 splane = (shadow_matrix4 * vec4(vertex, 1.0));
 				pssm_coord = splane.xyz / splane.w;
+				dir_clamp = light_clamp;
+				dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix4);
+				dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix4);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 				use_blend = false;
@@ -3131,30 +3481,46 @@ FRAGMENT_SHADER_CODE
 			if (depth_z < shadow_split_offsets.x) {
 				highp vec4 splane = (shadow_matrix1 * vec4(vertex, 1.0));
 				pssm_coord = splane.xyz / splane.w;
+				dir_clamp = vec4(light_clamp.x, light_clamp.y - light_clamp.w, light_clamp.zw);
+				dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix1);
+				dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix1);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 
 				splane = (shadow_matrix2 * vec4(vertex, 1.0));
 				pssm_coord2 = splane.xyz / splane.w;
+				dir_clamp2 = vec4(light_clamp.x + light_clamp.z, light_clamp.y - light_clamp.w, light_clamp.zw);
+				dir_uv_per_meter2 = get_split_uv_per_meter(shadow_matrix2);
+				dir_depth_per_meter2 = get_split_depth_per_meter(shadow_matrix2);
 				pssm_blend = smoothstep(0.0, shadow_split_offsets.x, depth_z);
 #endif //ubershader-runtime
 
 			} else {
 				highp vec4 splane = (shadow_matrix2 * vec4(vertex, 1.0));
 				pssm_coord = splane.xyz / splane.w;
+				dir_clamp = vec4(light_clamp.x + light_clamp.z, light_clamp.y - light_clamp.w, light_clamp.zw);
+				dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix2);
+				dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix2);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 				splane = (shadow_matrix3 * vec4(vertex, 1.0));
 				pssm_coord2 = splane.xyz / splane.w;
+				dir_clamp2 = light_clamp;
+				dir_uv_per_meter2 = get_split_uv_per_meter(shadow_matrix3);
+				dir_depth_per_meter2 = get_split_depth_per_meter(shadow_matrix3);
 				pssm_blend = smoothstep(shadow_split_offsets.x, shadow_split_offsets.y, depth_z);
 #endif //ubershader-runtime
 			}
 		} else {
 			highp vec4 splane = (shadow_matrix3 * vec4(vertex, 1.0));
 			pssm_coord = splane.xyz / splane.w;
+			dir_clamp = light_clamp;
+			dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix3);
+			dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix3);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 			use_blend = false;
+
 #endif //ubershader-runtime
 		}
 
@@ -3165,17 +3531,27 @@ FRAGMENT_SHADER_CODE
 		if (depth_z < shadow_split_offsets.x) {
 			highp vec4 splane = (shadow_matrix1 * vec4(vertex, 1.0));
 			pssm_coord = splane.xyz / splane.w;
+			dir_clamp = vec4(light_clamp.x, light_clamp.y - light_clamp.w, light_clamp.zw);
+			dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix1);
+			dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix1);
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 
 			splane = (shadow_matrix2 * vec4(vertex, 1.0));
 			pssm_coord2 = splane.xyz / splane.w;
+			dir_clamp2 = light_clamp;
+			dir_uv_per_meter2 = get_split_uv_per_meter(shadow_matrix2);
+			dir_depth_per_meter2 = get_split_depth_per_meter(shadow_matrix2);
 			pssm_blend = smoothstep(0.0, shadow_split_offsets.x, depth_z);
 #endif //ubershader-runtime
 
 		} else {
 			highp vec4 splane = (shadow_matrix2 * vec4(vertex, 1.0));
 			pssm_coord = splane.xyz / splane.w;
+			dir_clamp = light_clamp;
+			dir_uv_per_meter = get_split_uv_per_meter(shadow_matrix2);
+			dir_depth_per_meter = get_split_depth_per_meter(shadow_matrix2);
+
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 			use_blend = false;
 
@@ -3198,18 +3574,36 @@ FRAGMENT_SHADER_CODE
 		//one one sample
 
 		current_shadow_coords = vec4(pssm_coord, 1.0);
-        shadow = sample_shadow(directional_shadow, directional_shadow_pixel_size, pssm_coord.xy, pssm_coord.z, light_clamp, dir_blur, shadow_dither_mode, shadow_temporal_offset);
-
-        // Smoothly blends the shadow away at grazing angles (N.L < 0.1).
-        // Since diffuse is already near 0 here, it hides the faceted teeth with 0 light leaking.
-//         float NdotL_term = clamp(dot(normal, -light_direction_attenuation.xyz), 0.0, 1.0);
-//         shadow = mix(1.0, shadow, smoothstep(0.0, 0.08, NdotL_term));
-        // -----------------------------
+		vec2 dir_min = dir_clamp.xy + directional_shadow_pixel_size;
+		vec2 dir_max = dir_clamp.xy + dir_clamp.zw - directional_shadow_pixel_size;
+		if (any(lessThan(pssm_coord.xy, dir_min)) || any(greaterThan(pssm_coord.xy, dir_max)) || pssm_coord.z < 0.0 || pssm_coord.z > 1.0) {
+			shadow = 1.0;
+		} else {
+#if defined(SHADOW_MODE_PCSS)
+			vec2 dir_search_uv = dir_uv_per_meter * (0.15 * dir_blur);
+			vec2 dir_penumbra_uv = dir_uv_per_meter * ((0.022 * dir_blur) / dir_depth_per_meter);
+			shadow = sample_shadow_pcss(directional_shadow, directional_shadow_pixel_size, pssm_coord.xy, pssm_coord.z, dir_clamp, dir_blur, dir_search_uv, dir_penumbra_uv, 0, shadow_dither_mode, shadow_temporal_offset);
+#else
+			shadow = sample_shadow(directional_shadow, directional_shadow_pixel_size, pssm_coord.xy, pssm_coord.z, dir_clamp, dir_blur, shadow_dither_mode, shadow_temporal_offset);
+#endif
+		}
 
 #ifdef LIGHT_USE_PSSM_BLEND //ubershader-runtime
 
 		if (use_blend) {
-			shadow = mix(shadow, sample_shadow(directional_shadow, directional_shadow_pixel_size, pssm_coord2.xy, pssm_coord2.z, light_clamp, dir_blur, shadow_dither_mode, shadow_temporal_offset), pssm_blend);
+			float shadow2 = 1.0;
+			vec2 dir_min2 = dir_clamp2.xy + directional_shadow_pixel_size;
+			vec2 dir_max2 = dir_clamp2.xy + dir_clamp2.zw - directional_shadow_pixel_size;
+			if (!any(lessThan(pssm_coord2.xy, dir_min2)) && !any(greaterThan(pssm_coord2.xy, dir_max2)) && pssm_coord2.z >= 0.0 && pssm_coord2.z <= 1.0) {
+#if defined(SHADOW_MODE_PCSS)
+				vec2 dir_search_uv2 = dir_uv_per_meter2 * (0.15 * dir_blur);
+				vec2 dir_penumbra_uv2 = dir_uv_per_meter2 * ((0.022 * dir_blur) / dir_depth_per_meter2);
+				shadow2 = sample_shadow_pcss(directional_shadow, directional_shadow_pixel_size, pssm_coord2.xy, pssm_coord2.z, dir_clamp2, dir_blur, dir_search_uv2, dir_penumbra_uv2, 0, shadow_dither_mode, shadow_temporal_offset);
+#else
+				shadow2 = sample_shadow(directional_shadow, directional_shadow_pixel_size, pssm_coord2.xy, pssm_coord2.z, dir_clamp2, dir_blur, shadow_dither_mode, shadow_temporal_offset);
+#endif
+			}
+			shadow = mix(shadow, shadow2, pssm_blend);
 		}
 #endif //ubershader-runtime
 
@@ -3221,6 +3615,7 @@ FRAGMENT_SHADER_CODE
 #endif //ubershader-runtime
         float pssm_fade = smoothstep(fade_from, -shadow_split_offsets.w, vertex.z);
 		light_attenuation = mix(mix(shadow_color_contact.rgb, light_attenuation, shadow), light_attenuation, pssm_fade);
+	}
 	}
 
 #endif // !defined(SHADOWS_DISABLED)

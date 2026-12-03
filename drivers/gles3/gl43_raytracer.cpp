@@ -1614,7 +1614,7 @@ void GL43Raytracer::sync_gpu_buffers() {
 		if (src.cast_shadows) iflags |= 2;
 		if (src.double_sided_shadow) iflags |= 4;
 		dst.flags[0] = iflags;
-		dst.flags[1] = 0;
+		dst.flags[1] = (int32_t)src.layer_mask;
 		dst.flags[2] = 0;
 		dst.flags[3] = 0;
 	}

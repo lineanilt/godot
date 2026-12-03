@@ -37,13 +37,19 @@ uniform highp sampler2D source_auto_exposure; //texunit:1
 uniform highp float auto_exposure_grey;
 #endif
 
-#if defined(USE_GLOW_LEVEL1) || defined(USE_GLOW_LEVEL2) || defined(USE_GLOW_LEVEL3) || defined(USE_GLOW_LEVEL4) || defined(USE_GLOW_LEVEL5) || defined(USE_GLOW_LEVEL6) || defined(USE_GLOW_LEVEL7)
-#define USING_GLOW // only use glow when at least one glow level is selected
+#if defined(USE_GLOW_LEVEL1) || defined(USE_GLOW_LEVEL2) || defined(USE_GLOW_LEVEL3) || defined(USE_GLOW_LEVEL4) || defined(USE_GLOW_LEVEL5) || defined(USE_GLOW_LEVEL6) || defined(USE_GLOW_LEVEL7) || defined(USE_GLOW_STREAKS)
+#define USING_GLOW // only use glow when at least one glow level or glow streaks is selected
 
 uniform highp sampler2D source_glow; //texunit:2
 uniform highp float glow_intensity;
 uniform highp float glow_map_strength;
 uniform highp sampler2D glow_map; //texunit:3
+#ifdef USE_GLOW_STREAKS
+uniform highp sampler2D source_glow_streaks; //texunit:5
+uniform highp float glow_streaks_intensity;
+uniform highp vec3 glow_streaks_color;
+uniform highp float glow_streaks_lod;
+#endif
 #endif
 
 #ifdef USE_BCS
@@ -60,6 +66,12 @@ uniform float sharpen_intensity;
 
 #ifdef USE_COLOR_CORRECTION
 uniform sampler2D color_correction; //texunit:4
+#endif
+
+#ifdef USE_LENS_FLARE
+uniform highp sampler2D source_lens_flare; //texunit:6
+uniform highp float lens_flare_intensity;
+uniform highp vec3 lens_flare_color;
 #endif
 
 layout(location = 0) out vec4 frag_color;
@@ -469,6 +481,10 @@ void main() {
 	color.rgb = apply_cas(color.rgb, full_exposure, uv_interp, sharpen_intensity);
 #endif
 
+	#ifdef USE_LENS_FLARE
+	color.rgb += textureLod(source_lens_flare, uv_interp, 0.0).rgb * lens_flare_intensity * lens_flare_color;
+#endif
+
 	// Early Tonemap & SRGB Conversion; note that Linear tonemapping does not clamp to [0, 1]; some operations below expect a [0, 1] range and will clamp
 	color.rgb = apply_tonemapping(color.rgb, white);
 
@@ -484,6 +500,9 @@ void main() {
 
 #ifdef USING_GLOW
 	vec3 glow = gather_glow(source_glow, uv_interp) * glow_intensity;
+#ifdef USE_GLOW_STREAKS
+	glow += textureLod(source_glow_streaks, uv_interp, glow_streaks_lod).rgb * glow_streaks_intensity * glow_streaks_color;
+#endif
 	if (glow_map_strength > 0.001) {
 		glow = mix(glow, texture(glow_map, vec2(uv_interp.x, 1.0 - uv_interp.y)).rgb * glow, glow_map_strength);
 	}

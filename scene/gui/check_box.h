@@ -38,14 +38,24 @@
 class CheckBox : public Button {
 	GDCLASS(CheckBox, Button);
 
+private:
+	bool expand_checkbox_icon = true;
+
+	Size2 _get_expanded_icon_size() const;
+	void _update_internal_margin();
+
 protected:
 	Size2 get_icon_size() const;
 	Size2 get_minimum_size() const;
 	void _notification(int p_what);
+	static void _bind_methods();
 
 	bool is_radio();
 
 public:
+	void set_expand_checkbox_icon(bool p_expand);
+	bool is_expand_checkbox_icon() const;
+
 	CheckBox(const String &p_text = String());
 	~CheckBox();
 };

@@ -2269,7 +2269,104 @@ void VisualServerScene::_update_instance_lightmap_captures(Instance *p_instance)
 	p_instance->lightmap_capture_data.write[0].a = interior ? 0.0f : 1.0f;
 }
 
+static int _vss_clip_poly_by_plane(const Vector3 *p_in, int p_count, const Plane &p_plane, Vector3 *p_out) {
+	if (p_count <= 0) {
+		return 0;
+	}
+	int out_count = 0;
+	Vector3 prev = p_in[p_count - 1];
+	float prev_d = p_plane.distance_to(prev);
+	bool prev_in = prev_d <= 1e-4f;
+
+	for (int i = 0; i < p_count; i++) {
+		const Vector3 &curr = p_in[i];
+		float curr_d = p_plane.distance_to(curr);
+		bool curr_in = curr_d <= 1e-4f;
+
+		if (curr_in != prev_in) {
+			float denom = prev_d - curr_d;
+			float t = (Math::abs(denom) > 1e-12f) ? (prev_d / denom) : 0.5f;
+			t = CLAMP(t, 0.0f, 1.0f);
+			p_out[out_count++] = prev.linear_interpolate(curr, t);
+		}
+		if (curr_in) {
+			p_out[out_count++] = curr;
+		}
+
+		prev = curr;
+		prev_d = curr_d;
+		prev_in = curr_in;
+	}
+	return out_count;
+}
+
+static int _vss_clip_poly_by_aabb(const Vector3 *p_in, int p_count, const Vector3 &p_min, const Vector3 &p_max, Vector3 *p_out) {
+	Vector3 tmp_a[32];
+	Vector3 tmp_b[32];
+	if (p_count <= 0 || p_count > 32) {
+		return 0;
+	}
+	for (int i = 0; i < p_count; i++) {
+		tmp_a[i] = p_in[i];
+	}
+	int count = p_count;
+	const Vector3 *src = tmp_a;
+	Vector3 *dst = tmp_b;
+
+	for (int axis = 0; axis < 3; axis++) {
+		for (int side = 0; side < 2; side++) {
+			if (count == 0) {
+				return 0;
+			}
+			float bound = (side == 0) ? p_min[axis] : p_max[axis];
+			float sign = (side == 0) ? -1.0f : 1.0f;
+
+			int out_count = 0;
+			Vector3 prev = src[count - 1];
+			float prev_d = sign * (prev[axis] - bound);
+			bool prev_in = prev_d <= 1e-4f;
+
+			for (int i = 0; i < count; i++) {
+				const Vector3 &curr = src[i];
+				float curr_d = sign * (curr[axis] - bound);
+				bool curr_in = curr_d <= 1e-4f;
+
+				if (curr_in != prev_in) {
+					float denom = prev_d - curr_d;
+					float t = (Math::abs(denom) > 1e-12f) ? (prev_d / denom) : 0.5f;
+					t = CLAMP(t, 0.0f, 1.0f);
+					dst[out_count++] = prev.linear_interpolate(curr, t);
+				}
+				if (curr_in) {
+					dst[out_count++] = curr;
+				}
+				prev = curr;
+				prev_d = curr_d;
+				prev_in = curr_in;
+			}
+
+			count = out_count;
+			if (src == tmp_a) {
+				src = tmp_b;
+				dst = tmp_a;
+			} else {
+				src = tmp_a;
+				dst = tmp_b;
+			}
+		}
+	}
+
+	for (int i = 0; i < count; i++) {
+		p_out[i] = src[i];
+	}
+	return count;
+}
+
 bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, const Transform p_cam_transform, const CameraMatrix &p_cam_projection, bool p_cam_orthogonal, RID p_shadow_atlas, Scenario *p_scenario, uint32_t p_visible_layers) {
+	if (VSG::scene_render->is_rt_shadows_active()) {
+		return false;
+	}
+
 	InstanceLightData *light = static_cast<InstanceLightData *>(p_instance->base_data);
 
 	uint32_t shadow_cull_mask = VSG::storage->light_get_shadow_cull_mask(p_instance->base);
@@ -2295,49 +2392,151 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 			if (shadow_max > 0 && !p_cam_orthogonal) { //its impractical (and leads to unwanted behaviors) to set max distance in orthogonal camera
 				max_distance = MIN(shadow_max, max_distance);
 			}
-			max_distance = MAX(max_distance, p_cam_projection.get_z_near() + 0.001);
+			max_distance = MAX(max_distance, p_cam_projection.get_z_near() + 0.001f);
 			float min_distance = MIN(p_cam_projection.get_z_near(), max_distance);
 
 			VS::LightDirectionalShadowDepthRangeMode depth_range_mode = VSG::storage->light_directional_get_shadow_depth_range_mode(p_instance->base);
 
 			if (depth_range_mode == VS::LIGHT_DIRECTIONAL_SHADOW_DEPTH_RANGE_OPTIMIZED) {
-				//optimize min/max
-				Vector<Plane> planes = p_cam_projection.get_projection_planes(p_cam_transform);
-				int cull_count = p_scenario->sps->cull_convex(planes, instance_shadow_cull_result, MAX_INSTANCE_CULL, VS::INSTANCE_GEOMETRY_MASK);
-				Plane base(p_cam_transform.origin, -p_cam_transform.basis.get_axis(2));
-				//check distance max and min
+				// Exact Frustum-vs-AABB depth tightening so large floor/wall AABBs don't bloat z_min/z_max
+				Vector<Plane> frustum_clip_planes = p_cam_projection.get_projection_planes(p_cam_transform);
+				Plane base(p_cam_transform.origin, -p_cam_transform.basis.get_axis(2).normalized());
+				frustum_clip_planes.push_back(Plane(base.normal, base.d + max_distance));
+				frustum_clip_planes.push_back(Plane(-base.normal, -(base.d + min_distance)));
+
+				int cull_count = p_scenario->sps->cull_convex(frustum_clip_planes, instance_shadow_cull_result, MAX_INSTANCE_CULL, VS::INSTANCE_GEOMETRY_MASK);
+
+				CameraMatrix inv_proj = p_cam_projection.inverse();
+				float cam_z_near = p_cam_projection.get_z_near();
+				float cam_z_far = p_cam_projection.get_z_far();
+				float z_span = MAX(cam_z_far - cam_z_near, 0.0001f);
+				float t_near = (min_distance - cam_z_near) / z_span;
+				float t_far = (max_distance - cam_z_near) / z_span;
+
+				static const float ndc_xy[4][2] = {
+					{ -1.0f, -1.0f },
+					{ 1.0f, -1.0f },
+					{ 1.0f, 1.0f },
+					{ -1.0f, 1.0f },
+				};
+				Vector3 frustum_corners[8];
+				for (int k = 0; k < 4; k++) {
+					Plane hn = inv_proj.xform4(Plane(ndc_xy[k][0], ndc_xy[k][1], -1.0f, 1.0f));
+					Plane hf = inv_proj.xform4(Plane(ndc_xy[k][0], ndc_xy[k][1], 1.0f, 1.0f));
+					Vector3 wn = p_cam_transform.xform(hn.normal / (Math::abs(hn.d) > 1e-12f ? hn.d : 1.0f));
+					Vector3 wf = p_cam_transform.xform(hf.normal / (Math::abs(hf.d) > 1e-12f ? hf.d : 1.0f));
+					frustum_corners[k] = wn.linear_interpolate(wf, t_near);
+					frustum_corners[k + 4] = wn.linear_interpolate(wf, t_far);
+				}
+
+				static const int box_face_idx[6][4] = {
+					{ 0, 1, 2, 3 },
+					{ 4, 7, 6, 5 },
+					{ 0, 4, 5, 1 },
+					{ 2, 6, 7, 3 },
+					{ 0, 3, 7, 4 },
+					{ 1, 5, 6, 2 },
+				};
 
 				bool found_items = false;
-				float z_max = -1e20;
-				float z_min = 1e20;
+				float z_max = -1e20f;
+				float z_min = 1e20f;
 
 				for (int i = 0; i < cull_count; i++) {
 					Instance *instance = instance_shadow_cull_result[i];
-					if (!instance->visible || !((1 << instance->base_type) & VS::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask) || !(shadow_cull_mask & instance->layer_mask)) {
+					if (!instance->visible || !((1 << instance->base_type) & VS::INSTANCE_GEOMETRY_MASK) || !(p_visible_layers & instance->layer_mask)) {
 						continue;
 					}
 
-					if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
+					if (static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows && (shadow_cull_mask & instance->layer_mask) && static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
 						animated_material_found = true;
 					}
 
-					float max, min;
-					instance->transformed_aabb.project_range_in_plane(base, min, max);
-
-					if (max > z_max) {
-						z_max = max;
+					float raw_min, raw_max;
+					instance->transformed_aabb.project_range_in_plane(base, raw_min, raw_max);
+					if (raw_max < min_distance || raw_min > max_distance) {
+						continue;
+					}
+					if (found_items && raw_min >= z_min && raw_max <= z_max) {
+						continue; // Cannot expand current [z_min, z_max]
 					}
 
-					if (min < z_min) {
-						z_min = min;
+					const Vector3 &a_min = instance->transformed_aabb.position;
+					const Vector3 a_max = a_min + instance->transformed_aabb.size;
+
+					bool item_has_pts = false;
+					float item_z_min = 1e20f;
+					float item_z_max = -1e20f;
+
+					Vector3 poly_a[32];
+					Vector3 poly_b[32];
+
+					for (int f = 0; f < 6; f++) {
+						Vector3 face[4];
+						for (int v = 0; v < 4; v++) {
+							face[v] = frustum_corners[box_face_idx[f][v]];
+						}
+						int cnt = _vss_clip_poly_by_aabb(face, 4, a_min, a_max, poly_a);
+						for (int v = 0; v < cnt; v++) {
+							float d = base.distance_to(poly_a[v]);
+							if (d < item_z_min) {
+								item_z_min = d;
+							}
+							if (d > item_z_max) {
+								item_z_max = d;
+							}
+							item_has_pts = true;
+						}
 					}
 
-					found_items = true;
+					Vector3 a_corners[8] = {
+						Vector3(a_min.x, a_min.y, a_min.z),
+						Vector3(a_max.x, a_min.y, a_min.z),
+						Vector3(a_max.x, a_max.y, a_min.z),
+						Vector3(a_min.x, a_max.y, a_min.z),
+						Vector3(a_min.x, a_min.y, a_max.z),
+						Vector3(a_max.x, a_min.y, a_max.z),
+						Vector3(a_max.x, a_max.y, a_max.z),
+						Vector3(a_min.x, a_max.y, a_max.z),
+					};
+
+					for (int f = 0; f < 6; f++) {
+						int cnt = 4;
+						for (int v = 0; v < 4; v++) {
+							poly_a[v] = a_corners[box_face_idx[f][v]];
+						}
+						for (int p = 0; p < frustum_clip_planes.size() && cnt > 0; p++) {
+							cnt = _vss_clip_poly_by_plane(poly_a, cnt, frustum_clip_planes[p], poly_b);
+							for (int v = 0; v < cnt; v++) {
+								poly_a[v] = poly_b[v];
+							}
+						}
+						for (int v = 0; v < cnt; v++) {
+							float d = base.distance_to(poly_a[v]);
+							if (d < item_z_min) {
+								item_z_min = d;
+							}
+							if (d > item_z_max) {
+								item_z_max = d;
+							}
+							item_has_pts = true;
+						}
+					}
+
+					if (item_has_pts) {
+						if (item_z_max > z_max) {
+							z_max = item_z_max;
+						}
+						if (item_z_min < z_min) {
+							z_min = item_z_min;
+						}
+						found_items = true;
+					}
 				}
 
 				if (found_items) {
-					min_distance = MAX(min_distance, z_min);
-					max_distance = MIN(max_distance, z_max);
+					max_distance = CLAMP(z_max + 0.25f, p_cam_projection.get_z_near() + 0.001f, max_distance);
+					min_distance = CLAMP(z_min - 0.25f, min_distance, max_distance - 0.001f);
 				}
 			}
 
@@ -2360,11 +2559,31 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 			}
 
 			float distances[5];
-
 			distances[0] = min_distance;
-			for (int i = 0; i < splits; i++) {
-				distances[i + 1] = min_distance + VSG::storage->light_get_param(p_instance->base, VS::LightParam(VS::LIGHT_PARAM_SHADOW_SPLIT_1_OFFSET + i)) * range;
-			};
+
+			if (depth_range_mode == VS::LIGHT_DIRECTIONAL_SHADOW_DEPTH_RANGE_OPTIMIZED && splits > 1 && !p_cam_orthogonal) {
+				// Practical PSSM split scheme (logarithmic + uniform blend) for high near/mid texel density at any angle
+				const float lambda = 0.88f;
+				float eff_near = MAX(min_distance, 0.4f);
+				if (eff_near < max_distance) {
+					float ratio = max_distance / eff_near;
+					for (int i = 0; i < splits - 1; i++) {
+						float p = float(i + 1) / float(splits);
+						float log_split = eff_near * Math::pow(ratio, p);
+						float uni_split = min_distance + range * p;
+						distances[i + 1] = Math::lerp(uni_split, log_split, lambda);
+					}
+				} else {
+					for (int i = 0; i < splits - 1; i++) {
+						float p = float(i + 1) / float(splits);
+						distances[i + 1] = min_distance + range * p;
+					}
+				}
+			} else {
+				for (int i = 0; i < splits; i++) {
+					distances[i + 1] = min_distance + VSG::storage->light_get_param(p_instance->base, VS::LightParam(VS::LIGHT_PARAM_SHADOW_SPLIT_1_OFFSET + i)) * range;
+				}
+			}
 
 			distances[splits] = max_distance;
 
@@ -2395,25 +2614,42 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 				bool res = camera_matrix.get_endpoints(p_cam_transform, endpoints);
 				ERR_CONTINUE(!res);
 
-				// obtain the light frustm ranges (given endpoints)
+				// obtain the light frustum ranges (given endpoints)
 
 				Transform transform = light_transform; //discard scale and stabilize light
-
-				Vector3 x_vec = transform.basis.get_axis(Vector3::AXIS_X).normalized();
-				Vector3 y_vec = transform.basis.get_axis(Vector3::AXIS_Y).normalized();
 				Vector3 z_vec = transform.basis.get_axis(Vector3::AXIS_Z).normalized();
-				//z_vec points agsint the camera, like in default opengl
+				Vector3 x_vec;
+				Vector3 y_vec;
+
+				if (depth_range_mode == VS::LIGHT_DIRECTIONAL_SHADOW_DEPTH_RANGE_OPTIMIZED) {
+					// Align shadow map orientation to camera forward projected onto light plane
+					Vector3 cam_fwd = -p_cam_transform.basis.get_axis(2).normalized();
+					Vector3 proj_fwd = cam_fwd - z_vec * cam_fwd.dot(z_vec);
+					if (proj_fwd.length_squared() > CMP_EPSILON2) {
+						y_vec = proj_fwd.normalized();
+					} else {
+						Vector3 cam_up = p_cam_transform.basis.get_axis(1).normalized();
+						Vector3 proj_up = cam_up - z_vec * cam_up.dot(z_vec);
+						y_vec = (proj_up.length_squared() > CMP_EPSILON2) ? proj_up.normalized() : transform.basis.get_axis(Vector3::AXIS_Y).normalized();
+					}
+					x_vec = y_vec.cross(z_vec).normalized();
+					y_vec = z_vec.cross(x_vec).normalized();
+					transform.basis.set_axis(0, x_vec);
+					transform.basis.set_axis(1, y_vec);
+					transform.basis.set_axis(2, z_vec);
+				} else {
+					x_vec = transform.basis.get_axis(Vector3::AXIS_X).normalized();
+					y_vec = transform.basis.get_axis(Vector3::AXIS_Y).normalized();
+				}
+				//z_vec points against the camera, like in default opengl
 
 				float x_min = 0.f, x_max = 0.f;
 				float y_min = 0.f, y_max = 0.f;
 				float z_min = 0.f, z_max = 0.f;
 
-				// FIXME: z_max_cam is defined, computed, but not used below when setting up
-				// ortho_camera. Commented out for now to fix warnings but should be investigated.
 				float x_min_cam = 0.f, x_max_cam = 0.f;
 				float y_min_cam = 0.f, y_max_cam = 0.f;
 				float z_min_cam = 0.f;
-				//float z_max_cam = 0.f;
 
 				float bias_scale = 1.0;
 
@@ -2446,7 +2682,7 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 					}
 				}
 
-				{
+				if (depth_range_mode == VS::LIGHT_DIRECTIONAL_SHADOW_DEPTH_RANGE_STABLE) {
 					//camera viewport stuff
 
 					Vector3 center;
@@ -2455,8 +2691,6 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 						center += endpoints[j];
 					}
 					center /= 8.0;
-
-					//center=x_vec*(x_max-x_min)*0.5 + y_vec*(y_max-y_min)*0.5 + z_vec*(z_max-z_min)*0.5;
 
 					float radius = 0;
 
@@ -2479,23 +2713,20 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 					x_min_cam = x_vec.dot(center) - radius;
 					y_max_cam = y_vec.dot(center) + radius;
 					y_min_cam = y_vec.dot(center) - radius;
-					//z_max_cam = z_vec.dot(center) + radius;
 					z_min_cam = z_vec.dot(center) - radius;
 
-					if (depth_range_mode == VS::LIGHT_DIRECTIONAL_SHADOW_DEPTH_RANGE_STABLE) {
-						//this trick here is what stabilizes the shadow (make potential jaggies to not move)
-						//at the cost of some wasted resolution. Still the quality increase is very well worth it
+					//this trick here is what stabilizes the shadow (make potential jaggies to not move)
+					//at the cost of some wasted resolution. Still the quality increase is very well worth it
 
-						float unit = radius * 2.0 / texture_size;
+					float unit = radius * 2.0 / texture_size;
 
-						x_max_cam = Math::stepify(x_max_cam, unit);
-						x_min_cam = Math::stepify(x_min_cam, unit);
-						y_max_cam = Math::stepify(y_max_cam, unit);
-						y_min_cam = Math::stepify(y_min_cam, unit);
-					}
+					x_max_cam = Math::stepify(x_max_cam, unit);
+					x_min_cam = Math::stepify(x_min_cam, unit);
+					y_max_cam = Math::stepify(y_max_cam, unit);
+					y_min_cam = Math::stepify(y_min_cam, unit);
 				}
 
-				//now that we now all ranges, we can proceed to make the light frustum planes, for culling octree
+				//now that we know all ranges, we can proceed to make the light frustum planes, for culling octree
 
 				Vector<Plane> light_frustum_planes;
 				light_frustum_planes.resize(6);
@@ -2516,6 +2747,12 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 
 				Plane near_plane(light_transform.origin, -light_transform.basis.get_axis(2));
 
+				bool found_casters = false;
+				float casters_x_min = 1e20f;
+				float casters_x_max = -1e20f;
+				float casters_y_min = 1e20f;
+				float casters_y_max = -1e20f;
+
 				for (int j = 0; j < cull_count; j++) {
 					float min, max;
 					Instance *instance = instance_shadow_cull_result[j];
@@ -2531,6 +2768,68 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 					instance->depth_layer = 0;
 					if (max > z_max) {
 						z_max = max;
+					}
+
+					if (depth_range_mode == VS::LIGHT_DIRECTIONAL_SHADOW_DEPTH_RANGE_OPTIMIZED) {
+						float cx_min, cx_max, cy_min, cy_max;
+						instance->transformed_aabb.project_range_in_plane(Plane(x_vec, 0), cx_min, cx_max);
+						instance->transformed_aabb.project_range_in_plane(Plane(y_vec, 0), cy_min, cy_max);
+
+						if (cx_min < casters_x_min) {
+							casters_x_min = cx_min;
+						}
+						if (cx_max > casters_x_max) {
+							casters_x_max = cx_max;
+						}
+						if (cy_min < casters_y_min) {
+							casters_y_min = cy_min;
+						}
+						if (cy_max > casters_y_max) {
+							casters_y_max = cy_max;
+						}
+						found_casters = true;
+					}
+				}
+
+				if (depth_range_mode == VS::LIGHT_DIRECTIONAL_SHADOW_DEPTH_RANGE_OPTIMIZED) {
+					if (found_casters) {
+						x_min_cam = MAX(x_min, casters_x_min);
+						x_max_cam = MIN(x_max, casters_x_max);
+						y_min_cam = MAX(y_min, casters_y_min);
+						y_max_cam = MIN(y_max, casters_y_max);
+						if (x_min_cam >= x_max_cam) {
+							x_min_cam = x_min;
+							x_max_cam = x_max;
+						}
+						if (y_min_cam >= y_max_cam) {
+							y_min_cam = y_min;
+							y_max_cam = y_max;
+						}
+					} else {
+						x_min_cam = x_min;
+						x_max_cam = x_max;
+						y_min_cam = y_min;
+						y_max_cam = y_max;
+					}
+
+					float pad_scale = texture_size / MAX(texture_size - 4.0f, 1.0f);
+					float half_w = MAX((x_max_cam - x_min_cam) * 0.5f, 0.001f) * pad_scale;
+					float half_h = MAX((y_max_cam - y_min_cam) * 0.5f, 0.001f) * pad_scale;
+					float cx = (x_min_cam + x_max_cam) * 0.5f;
+					float cy = (y_min_cam + y_max_cam) * 0.5f;
+
+					x_min_cam = cx - half_w;
+					x_max_cam = cx + half_w;
+					y_min_cam = cy - half_h;
+					y_max_cam = cy + half_h;
+					z_min_cam = MIN(z_min, z_max - 0.01f);
+
+					float frustum_extent = MAX((x_max - x_min) * 0.5f, (y_max - y_min) * 0.5f);
+					float extent = MAX(half_w, half_h);
+					if (i == 0) {
+						first_radius = MAX(frustum_extent, MAX(extent, 0.5f));
+					} else if (first_radius > 0.0001f) {
+						bias_scale = CLAMP(extent / first_radius, 1.0f, 4.0f);
 					}
 				}
 
@@ -2668,12 +2967,21 @@ bool VisualServerScene::_light_instance_update_shadow(Instance *p_instance, cons
 		case VS::LIGHT_SPOT: {
 			float radius = VSG::storage->light_get_param(p_instance->base, VS::LIGHT_PARAM_RANGE);
 			float angle = VSG::storage->light_get_param(p_instance->base, VS::LIGHT_PARAM_SPOT_ANGLE);
+			bool is_tube = (int(Math::round(VSG::storage->light_get_param(p_instance->base, VS::LIGHT_PARAM_SQUARE_SHAPE))) & 2) != 0;
 
 			CameraMatrix cm;
-			cm.set_perspective(angle * 2.0, 1.0, 0.01, radius);
+			if (is_tube) {
+				float clamped_angle = CLAMP(angle, 0.01f, 89.0f);
+				float tube_diam = 2.0f * Math::tan(Math::deg2rad(clamped_angle));
+				cm.set_orthogonal(tube_diam, 1.0f, 0.01f, radius, false);
+			} else {
+				cm.set_perspective(angle * 2.0, 1.0, 0.01, radius);
+			}
 
 			Vector<Plane> planes = cm.get_projection_planes(light_transform);
-			int cull_count = _cull_convex_from_point(p_scenario, light_transform, cm, planes, instance_shadow_cull_result, MAX_INSTANCE_CULL, light->previous_room_id_hint, VS::INSTANCE_GEOMETRY_MASK);
+			int cull_count = is_tube
+					? p_scenario->sps->cull_convex(planes, instance_shadow_cull_result, MAX_INSTANCE_CULL, VS::INSTANCE_GEOMETRY_MASK)
+					: _cull_convex_from_point(p_scenario, light_transform, cm, planes, instance_shadow_cull_result, MAX_INSTANCE_CULL, light->previous_room_id_hint, VS::INSTANCE_GEOMETRY_MASK);
 
 			// Do a secondary cull to remove casters that don't intersect with the camera frustum.
 			if (!light->is_shadow_update_full()) {

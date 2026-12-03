@@ -553,6 +553,19 @@ public:
 		};
 
 		bool is_raw_glsl;
+		bool raw_is_gl43;
+		bool raw_has_tessellation;
+		int raw_patch_vertices;
+		GLenum raw_tf_prim;
+		int raw_tf_max_mb;
+		bool raw_tf_rasterizer_discard;
+		struct RawTFAttr {
+			GLuint attrib_index = 0;
+			GLint components = 3;
+			uint32_t offset = 0;
+		};
+		Vector<RawTFAttr> raw_tf_attribs;
+		uint32_t raw_tf_stride;
 		GLuint raw_program;
 		GLuint raw_compute_program;
 		bool raw_compute_valid;
@@ -761,6 +774,13 @@ public:
 			valid = false;
 			version = 1;
 			is_raw_glsl = false;
+			raw_is_gl43 = false;
+			raw_has_tessellation = false;
+			raw_patch_vertices = 3;
+			raw_tf_prim = GL_TRIANGLES;
+			raw_tf_max_mb = 16;
+			raw_tf_rasterizer_discard = false;
+			raw_tf_stride = 0;
 			raw_program = 0;
 			raw_compute_program = 0;
 			raw_compute_valid = false;

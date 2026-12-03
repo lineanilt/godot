@@ -40,11 +40,17 @@
 #ifndef GL_SHADER_STORAGE_BARRIER_BIT
 #define GL_SHADER_STORAGE_BARRIER_BIT 0x00002000
 #endif
+#ifndef GL_READ_ONLY
+#define GL_READ_ONLY 0x88B8
+#endif
 #ifndef GL_WRITE_ONLY
 #define GL_WRITE_ONLY 0x88B9
 #endif
 #ifndef GL_FRAMEBUFFER_SRGB
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
+#endif
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
 #endif
 #ifndef GL_RGBA16F
 #define GL_RGBA16F 0x881A
@@ -194,6 +200,12 @@ void main() {
             N = normalize(mat3(T * invmax, B * invmax, N) * nm);
         }
     }
+
+    vec3 dNdx = dFdx(N);
+    vec3 dNdy = dFdy(N);
+    float nVar = max(dot(dNdx, dNdx), dot(dNdy, dNdy));
+    float kernelR2 = min(nVar * 0.5, 0.15);
+    rough = sqrt(clamp(rough * rough + kernelR2, 0.0, 1.0));
 
     outNormalRough = vec4(N, rough);
     outAlbedoMetal = vec4(alb4.rgb, metal);
@@ -419,6 +431,11 @@ layout (std430, binding = 5) readonly buffer MaterialBuf { RTMaterial materials[
 layout (std430, binding = 6) readonly buffer LightBuf    { RTLight lights[]; };
 layout (std430, binding = 7) readonly buffer SkySHBuf    { vec4 skySH[9]; };
 
+shared int s_tlasStackId[18][64];
+shared float s_tlasStackT[18][64];
+shared int s_blasStackId[18][64];
+shared float s_blasStackT[18][64];
+
 const float PI = 3.14159265359;
 
 float ignNoise(vec2 p) {
@@ -500,8 +517,7 @@ void traverseBLAS(int rootNode, int matOffset, bool applyCull, vec3 ro, vec3 rd,
     if (intersectAABB(blasNodes[rootNode].aabbMin.xyz, blasNodes[rootNode].aabbMax.xyz, ro, invRd, bestT) >= bestT)
         return;
 
-    int stackId[18];
-    float stackT[18];
+    uint lid = gl_LocalInvocationIndex;
     int sp = 0;
     int nodeIdx = rootNode;
     int cullMode = applyCull ? 1 : 0;
@@ -529,11 +545,11 @@ void traverseBLAS(int rootNode, int matOffset, bool applyCull, vec3 ro, vec3 rd,
             float tR = intersectAABB(blasNodes[right].aabbMin.xyz, blasNodes[right].aabbMax.xyz, ro, invRd, bestT);
             if (tL < bestT && tR < bestT) {
                 if (tL < tR) {
-                    if (sp < 18) { stackId[sp] = right; stackT[sp] = tR; sp++; }
+                    if (sp < 18) { s_blasStackId[sp][lid] = right; s_blasStackT[sp][lid] = tR; sp++; }
                     nodeIdx = left;
                     continue;
                 } else {
-                    if (sp < 18) { stackId[sp] = left; stackT[sp] = tL; sp++; }
+                    if (sp < 18) { s_blasStackId[sp][lid] = left; s_blasStackT[sp][lid] = tL; sp++; }
                     nodeIdx = right;
                     continue;
                 }
@@ -549,8 +565,8 @@ void traverseBLAS(int rootNode, int matOffset, bool applyCull, vec3 ro, vec3 rd,
         bool popped = false;
         while (sp > 0) {
             sp--;
-            if (stackT[sp] < bestT) {
-                nodeIdx = stackId[sp];
+            if (s_blasStackT[sp][lid] < bestT) {
+                nodeIdx = s_blasStackId[sp][lid];
                 popped = true;
                 break;
             }
@@ -563,7 +579,7 @@ bool traverseBLASShadow(int rootNode, int matOffset, int shadowCullMode, vec3 ro
     if (intersectAABB(blasNodes[rootNode].aabbMin.xyz, blasNodes[rootNode].aabbMax.xyz, ro, invRd, maxT) >= maxT)
         return true;
 
-    int stackId[18];
+    uint lid = gl_LocalInvocationIndex;
     int sp = 0;
     int nodeIdx = rootNode;
 
@@ -615,7 +631,7 @@ bool traverseBLASShadow(int rootNode, int matOffset, int shadowCullMode, vec3 ro
             bool hitL = intersectAABB(blasNodes[left].aabbMin.xyz, blasNodes[left].aabbMax.xyz, ro, invRd, maxT) < maxT;
             bool hitR = intersectAABB(blasNodes[right].aabbMin.xyz, blasNodes[right].aabbMax.xyz, ro, invRd, maxT) < maxT;
             if (hitL && hitR) {
-                if (sp < 18) stackId[sp++] = right;
+                if (sp < 18) s_blasStackId[sp++][lid] = right;
                 nodeIdx = left;
                 continue;
             } else if (hitL) {
@@ -628,7 +644,7 @@ bool traverseBLASShadow(int rootNode, int matOffset, int shadowCullMode, vec3 ro
         }
 
         if (sp == 0) break;
-        nodeIdx = stackId[--sp];
+        nodeIdx = s_blasStackId[--sp][lid];
     }
     return true;
 }
@@ -647,8 +663,7 @@ HitInfo traceScene(vec3 ro, vec3 rd, float maxT, bool applyCull) {
     vec3 invRd = safeInvDir(rd);
     if (intersectAABB(tlasNodes[0].aabbMin.xyz, tlasNodes[0].aabbMax.xyz, ro, invRd, res.t) >= res.t) return res;
 
-    int stackId[18];
-    float stackT[18];
+    uint lid = gl_LocalInvocationIndex;
     int sp = 0;
     int nodeIdx = 0;
 
@@ -693,11 +708,11 @@ HitInfo traceScene(vec3 ro, vec3 rd, float maxT, bool applyCull) {
             float tR = intersectAABB(tlasNodes[right].aabbMin.xyz, tlasNodes[right].aabbMax.xyz, ro, invRd, res.t);
             if (tL < res.t && tR < res.t) {
                 if (tL < tR) {
-                    if (sp < 18) { stackId[sp] = right; stackT[sp] = tR; sp++; }
+                    if (sp < 18) { s_tlasStackId[sp][lid] = right; s_tlasStackT[sp][lid] = tR; sp++; }
                     nodeIdx = left;
                     continue;
                 } else {
-                    if (sp < 18) { stackId[sp] = left; stackT[sp] = tL; sp++; }
+                    if (sp < 18) { s_tlasStackId[sp][lid] = left; s_tlasStackT[sp][lid] = tL; sp++; }
                     nodeIdx = right;
                     continue;
                 }
@@ -713,8 +728,8 @@ HitInfo traceScene(vec3 ro, vec3 rd, float maxT, bool applyCull) {
         bool popped = false;
         while (sp > 0) {
             sp--;
-            if (stackT[sp] < res.t) {
-                nodeIdx = stackId[sp];
+            if (s_tlasStackT[sp][lid] < res.t) {
+                nodeIdx = s_tlasStackId[sp][lid];
                 popped = true;
                 break;
             }
@@ -746,7 +761,7 @@ float traceShadow(vec3 ro, vec3 lightDir, float maxDist, bool isAO) {
     if (intersectAABB(tlasNodes[0].aabbMin.xyz, tlasNodes[0].aabbMax.xyz, ro, invRd, maxDist) >= maxDist)
         return 1.0;
 
-    int stackId[18];
+    uint lid = gl_LocalInvocationIndex;
     int sp = 0;
     int nodeIdx = 0;
     float vis = 1.0;
@@ -775,7 +790,7 @@ float traceShadow(vec3 ro, vec3 lightDir, float maxDist, bool isAO) {
             bool hitL = intersectAABB(tlasNodes[left].aabbMin.xyz, tlasNodes[left].aabbMax.xyz, ro, invRd, maxDist) < maxDist;
             bool hitR = intersectAABB(tlasNodes[right].aabbMin.xyz, tlasNodes[right].aabbMax.xyz, ro, invRd, maxDist) < maxDist;
             if (hitL && hitR) {
-                if (sp < 18) stackId[sp++] = right;
+                if (sp < 18) s_tlasStackId[sp++][lid] = right;
                 nodeIdx = left;
                 continue;
             } else if (hitL) {
@@ -788,7 +803,7 @@ float traceShadow(vec3 ro, vec3 lightDir, float maxDist, bool isAO) {
         }
 
         if (sp == 0) break;
-        nodeIdx = stackId[--sp];
+        nodeIdx = s_tlasStackId[--sp][lid];
     }
     return vis;
 }
@@ -1090,9 +1105,10 @@ void main() {
         return;
     }
 
-    bool useStochastic = (uAllowStochastic != 0) && (roughness > 0.025) && (uGlossySpread > 0.001);
+    float aaAlpha = (uTemporalAccum != 0 || uSamplesPerPixel > 1) ? clamp(1.25 / float(max(sz.y, 1)), 0.0004, 0.004) : 0.0;
+    bool useStochastic = (uAllowStochastic != 0) && ((roughness > 0.025 && uGlossySpread > 0.001) || aaAlpha > 0.0);
     int spp = useStochastic ? max(uSamplesPerPixel, 1) : 1;
-    float ggxAlpha = clamp(roughness * roughness * uGlossySpread, 0.001, 1.0);
+    float ggxAlpha = max(clamp(roughness * roughness * uGlossySpread, 0.0001, 1.0), aaAlpha);
     float jt0 = ignNoise(vec2(px));
     float jt1 = ignNoise(vec2(px.yx) + vec2(19.3, 41.7));
     vec2 baseJitter = (uTemporalAccum != 0)
@@ -1409,14 +1425,34 @@ void main() {
                 if (prevClip.w > 0.001) {
                     vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
                     if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
-                        vec4 hist = textureLod(uHistoryTex, prevUv, 0.0);
                         float prevDist = length(uPrevCamPos - worldPos);
-                        if (hist.a >= 0.0 && abs(prevDist - hist.a) < max(0.10, prevDist * 0.06)) {
-                            float gamma = mix(1.0, 2.25, smoothstep(0.03, 0.30, rough));
+                        float distTol = max(0.10, prevDist * 0.06);
+                        vec2 hCoord = prevUv * vec2(sz) - 0.5;
+                        ivec2 hBase = ivec2(floor(hCoord));
+                        vec2 hf = clamp(hCoord - vec2(hBase), vec2(0.0), vec2(1.0));
+                        ivec2 hMax = sz - 1;
+
+                        vec3 hSum = vec3(0.0);
+                        float hwSum = 0.0;
+                        for (int hy = 0; hy <= 1; hy++) {
+                            float wy = (hy == 0) ? (1.0 - hf.y) : hf.y;
+                            for (int hx = 0; hx <= 1; hx++) {
+                                float wx = (hx == 0) ? (1.0 - hf.x) : hf.x;
+                                vec4 hs = texelFetch(uHistoryTex, clamp(hBase + ivec2(hx, hy), ivec2(0), hMax), 0);
+                                if (hs.a >= 0.0 && abs(prevDist - hs.a) < distTol) {
+                                    float w = wx * wy;
+                                    hSum += compressHDR(hs.rgb) * w;
+                                    hwSum += w;
+                                }
+                            }
+                        }
+
+                        if (hwSum > 1e-4) {
+                            float gamma = mix(1.5, 2.25, smoothstep(0.03, 0.30, rough));
                             vec3 boxMin = max(nMin - vec3(0.01), mean - stddev * gamma - vec3(0.015));
                             vec3 boxMax = min(nMax + vec3(0.01), mean + stddev * gamma + vec3(0.015));
 
-                            vec3 histYC = rgbToYCoCg(compressHDR(hist.rgb));
+                            vec3 histYC = rgbToYCoCg(hSum / hwSum);
                             vec3 clippedYC = clipAABB(boxMin, boxMax, histYC);
                             vec3 outYC = mix(clippedYC, curYC, clamp(uTemporalBlend, 0.02, 1.0));
                             cur.rgb = uncompressHDR(ycocgToRgb(outYC));
@@ -1848,6 +1884,37 @@ void main() {
     float finalWeight = (wSum > 1e-6) ? clamp(weightVal * min(uIntensity, 1.0), 0.0, 1.0) : 0.0;
     if (finalWeight <= 0.0005) discard;
 
+    if (rough < 0.12) {
+        vec2 reflPx = 1.0 / max(vec2(textureSize(uReflTex, 0)), vec2(1.0));
+        vec4 sN = textureLod(uReflTex, clamp(vUv + vec2(0.0, -reflPx.y), vec2(0.001), vec2(0.999)), 0.0);
+        vec4 sS = textureLod(uReflTex, clamp(vUv + vec2(0.0,  reflPx.y), vec2(0.001), vec2(0.999)), 0.0);
+        vec4 sW = textureLod(uReflTex, clamp(vUv + vec2(-reflPx.x, 0.0), vec2(0.001), vec2(0.999)), 0.0);
+        vec4 sE = textureLod(uReflTex, clamp(vUv + vec2( reflPx.x, 0.0), vec2(0.001), vec2(0.999)), 0.0);
+        float invD = 1.0 / max(fullDist, 0.25);
+        bool okN = (sN.a >= 0.0) && (uBilateralUpsample == 0 || abs(fullDist - sN.a) * invD < 0.15);
+        bool okS = (sS.a >= 0.0) && (uBilateralUpsample == 0 || abs(fullDist - sS.a) * invD < 0.15);
+        bool okW = (sW.a >= 0.0) && (uBilateralUpsample == 0 || abs(fullDist - sW.a) * invD < 0.15);
+        bool okE = (sE.a >= 0.0) && (uBilateralUpsample == 0 || abs(fullDist - sE.a) * invD < 0.15);
+        if (okN && okS && okW && okE) {
+            const vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
+            float lC = dot(refl, lumaW) / (1.0 + dot(refl, lumaW));
+            float lN = dot(sN.rgb, lumaW) / (1.0 + dot(sN.rgb, lumaW));
+            float lS = dot(sS.rgb, lumaW) / (1.0 + dot(sS.rgb, lumaW));
+            float lW = dot(sW.rgb, lumaW) / (1.0 + dot(sW.rgb, lumaW));
+            float lE = dot(sE.rgb, lumaW) / (1.0 + dot(sE.rgb, lumaW));
+            float lMin = min(lC, min(min(lN, lS), min(lW, lE)));
+            float lMax = max(lC, max(max(lN, lS), max(lW, lE)));
+            float lRange = lMax - lMin;
+            if (lRange > max(0.04, lMax * 0.12)) {
+                float gradH = abs(lN + lS - 2.0 * lC);
+                float gradV = abs(lW + lE - 2.0 * lC);
+                vec3 edgeAvg = (gradH >= gradV) ? 0.5 * (sN.rgb + sS.rgb) : 0.5 * (sW.rgb + sE.rgb);
+                float aaWeight = clamp((lRange - 0.04) * 1.5, 0.0, 0.5) * (1.0 - smoothstep(0.02, 0.12, rough));
+                refl = mix(refl, edgeAvg, aaWeight);
+            }
+        }
+    }
+
     if (rough > 0.02 && uBlurStrength > 0.001 && uBlurLodScale > 0.001) {
         float lod = rough * uBlurLodScale * uBlurStrength;
         vec4 blurred4 = (uBicubicBlur != 0)
@@ -2073,6 +2140,37 @@ void fragment() {
         refl = (s_fast.a >= 0.0) ? s_fast.rgb : vec3(0.0);
     }
 
+    if (w_sum > 1e-5 && rough < 0.12) {
+        vec2 refl_px = 1.0 / max(tex_size, vec2(1.0));
+        vec4 sN = textureLod(rt_refl_tex, clamp(SCREEN_UV + vec2(0.0, -refl_px.y), vec2(0.001), vec2(0.999)), 0.0);
+        vec4 sS = textureLod(rt_refl_tex, clamp(SCREEN_UV + vec2(0.0,  refl_px.y), vec2(0.001), vec2(0.999)), 0.0);
+        vec4 sW = textureLod(rt_refl_tex, clamp(SCREEN_UV + vec2(-refl_px.x, 0.0), vec2(0.001), vec2(0.999)), 0.0);
+        vec4 sE = textureLod(rt_refl_tex, clamp(SCREEN_UV + vec2( refl_px.x, 0.0), vec2(0.001), vec2(0.999)), 0.0);
+        float inv_d = 1.0 / max(full_dist, 0.25);
+        bool okN = (sN.a >= 0.0) && (!rt_bilateral_upsample || abs(full_dist - sN.a) * inv_d < 0.15);
+        bool okS = (sS.a >= 0.0) && (!rt_bilateral_upsample || abs(full_dist - sS.a) * inv_d < 0.15);
+        bool okW = (sW.a >= 0.0) && (!rt_bilateral_upsample || abs(full_dist - sW.a) * inv_d < 0.15);
+        bool okE = (sE.a >= 0.0) && (!rt_bilateral_upsample || abs(full_dist - sE.a) * inv_d < 0.15);
+        if (okN && okS && okW && okE) {
+            vec3 luma_w = vec3(0.2126, 0.7152, 0.0722);
+            float lC = dot(refl, luma_w) / (1.0 + dot(refl, luma_w));
+            float lN = dot(sN.rgb, luma_w) / (1.0 + dot(sN.rgb, luma_w));
+            float lS = dot(sS.rgb, luma_w) / (1.0 + dot(sS.rgb, luma_w));
+            float lW = dot(sW.rgb, luma_w) / (1.0 + dot(sW.rgb, luma_w));
+            float lE = dot(sE.rgb, luma_w) / (1.0 + dot(sE.rgb, luma_w));
+            float l_min = min(lC, min(min(lN, lS), min(lW, lE)));
+            float l_max = max(lC, max(max(lN, lS), max(lW, lE)));
+            float l_range = l_max - l_min;
+            if (l_range > max(0.04, l_max * 0.12)) {
+                float gradH = abs(lN + lS - 2.0 * lC);
+                float gradV = abs(lW + lE - 2.0 * lC);
+                vec3 edge_avg = (gradH >= gradV) ? 0.5 * (sN.rgb + sS.rgb) : 0.5 * (sW.rgb + sE.rgb);
+                float aa_w = clamp((l_range - 0.04) * 1.5, 0.0, 0.5) * (1.0 - smoothstep(0.02, 0.12, rough));
+                refl = mix(refl, edge_avg, aa_w);
+            }
+        }
+    }
+
     if (w_sum > 1e-5 && rough > 0.02 && rt_blur_strength > 0.001 && rt_blur_lod_scale > 0.001) {
         float lod = rough * rt_blur_lod_scale * rt_blur_strength;
         vec4 blurred4 = rt_bicubic_blur
@@ -2120,7 +2218,8 @@ RTReflections::~RTReflections() {
 }
 
 void RTReflections::cleanup_gl_resources() {
-    if (!gl_ready || gl_thread_id != Thread::get_caller_id()) {
+    GL43EffectHelpers::release_rt_shader_init_owner(this);
+    if ((!gl_ready && gl_init_step == 0) || gl_thread_id != Thread::get_caller_id()) {
         return;
     }
 
@@ -2129,26 +2228,33 @@ void RTReflections::cleanup_gl_resources() {
         return;
     }
 
+    if (frame_fence) {
+        SharedGL43Context::get_singleton()->delete_fence(frame_fence);
+        frame_fence = nullptr;
+    }
+
     raytracer.cleanup_gl();
 
-    if (gbuf_fbo) { glDeleteFramebuffers(1, &gbuf_fbo); gbuf_fbo = 0; }
-    if (gbuf_normal_rough) { glDeleteTextures(1, &gbuf_normal_rough); gbuf_normal_rough = 0; }
-    if (gbuf_albedo_metal) { glDeleteTextures(1, &gbuf_albedo_metal); gbuf_albedo_metal = 0; }
-    if (gbuf_extra) { glDeleteTextures(1, &gbuf_extra); gbuf_extra = 0; }
-    if (gbuf_depth) { glDeleteTextures(1, &gbuf_depth); gbuf_depth = 0; }
-    if (gbuf_program) { glDeleteProgram(gbuf_program); gbuf_program = 0; }
+    for (auto &kv : viewport_states) {
+        ViewportRenderState &st = kv.second;
+        if (st.gbuf_fbo) { glDeleteFramebuffers(1, &st.gbuf_fbo); st.gbuf_fbo = 0; }
+        if (st.gbuf_normal_rough) { glDeleteTextures(1, &st.gbuf_normal_rough); st.gbuf_normal_rough = 0; }
+        if (st.gbuf_albedo_metal) { glDeleteTextures(1, &st.gbuf_albedo_metal); st.gbuf_albedo_metal = 0; }
+        if (st.gbuf_extra) { glDeleteTextures(1, &st.gbuf_extra); st.gbuf_extra = 0; }
+        if (st.gbuf_depth) { glDeleteTextures(1, &st.gbuf_depth); st.gbuf_depth = 0; }
+        if (st.rt_work_a) { glDeleteTextures(1, &st.rt_work_a); st.rt_work_a = 0; }
+        if (st.rt_work_b) { glDeleteTextures(1, &st.rt_work_b); st.rt_work_b = 0; }
+        if (st.rt_history_tex[0]) { glDeleteTextures(1, &st.rt_history_tex[0]); st.rt_history_tex[0] = 0; }
+        if (st.rt_history_tex[1]) { glDeleteTextures(1, &st.rt_history_tex[1]); st.rt_history_tex[1] = 0; }
+    }
 
+    if (gbuf_program) { glDeleteProgram(gbuf_program); gbuf_program = 0; }
     if (rt_program) { glDeleteProgram(rt_program); rt_program = 0; }
     if (sh_program) { glDeleteProgram(sh_program); sh_program = 0; }
     if (reconstruct_program) { glDeleteProgram(reconstruct_program); reconstruct_program = 0; }
     if (denoise_program) { glDeleteProgram(denoise_program); denoise_program = 0; }
     if (mipmap_program) { glDeleteProgram(mipmap_program); mipmap_program = 0; }
     if (composite_program) { glDeleteProgram(composite_program); composite_program = 0; }
-
-    if (rt_work_a) { glDeleteTextures(1, &rt_work_a); rt_work_a = 0; }
-    if (rt_work_b) { glDeleteTextures(1, &rt_work_b); rt_work_b = 0; }
-    if (rt_history_tex[0]) { glDeleteTextures(1, &rt_history_tex[0]); rt_history_tex[0] = 0; }
-    if (rt_history_tex[1]) { glDeleteTextures(1, &rt_history_tex[1]); rt_history_tex[1] = 0; }
 
     tex_pool.cleanup_gl();
     if (dummy_white_tex) { glDeleteTextures(1, &dummy_white_tex); dummy_white_tex = 0; }
@@ -2160,7 +2266,8 @@ void RTReflections::cleanup_gl_resources() {
     if (ssbo_sky_sh) { glDeleteBuffers(1, &ssbo_sky_sh); ssbo_sky_sh = 0; }
 
     gl_ready = false;
-    gl_attempted = false;
+    gl_failed = false;
+    gl_init_step = 0;
 }
 
 void RTReflections::_bind_methods() {
@@ -2503,6 +2610,68 @@ void RTReflections::_unregister_scene_hook() {
     }
     GL43EffectHelpers::unregister_scene_hooks(this);
     hook_registered = false;
+    _detach_all_viewports();
+}
+
+void RTReflections::_detach_all_viewports() {
+    MutexLock lock(scene_mutex);
+    for (auto &kv : viewport_states) {
+        kv.second.active_composite = false;
+        kv.second.history_valid = false;
+    }
+}
+
+void RTReflections::_reset_history() {
+    MutexLock lock(scene_mutex);
+    for (auto &kv : viewport_states) {
+        kv.second.history_valid = false;
+    }
+}
+
+RTReflections::ViewportRenderState &RTReflections::_get_or_create_vp_state(Viewport *p_vp) {
+    uint32_t key = p_vp->get_viewport_rid().get_id();
+    auto it = viewport_states.find(key);
+    if (it == viewport_states.end()) {
+        ViewportRenderState st;
+        st.refl_texture.instance();
+        st.composite_meta_texture.instance();
+        it = viewport_states.emplace(key, std::move(st)).first;
+    }
+    if (VisualServer::get_singleton()) {
+        it->second.color_tex_rid = VisualServer::get_singleton()->viewport_get_texture(p_vp->get_viewport_rid(), VS::VIEWPORT_TEXTURE_BUFFER_COLOR);
+    }
+    it->second.active_composite = auto_composite;
+    it->second.last_seen = vp_collect_counter;
+    return it->second;
+}
+
+void RTReflections::_prune_stale_viewports() {
+    for (auto it = viewport_states.begin(); it != viewport_states.end(); ) {
+        if (it->second.last_seen != vp_collect_counter) {
+            it->second.active_composite = false;
+            it->second.history_valid = false;
+            if (vp_collect_counter - it->second.last_seen > 60ULL) {
+                if (gl_ready && gl_thread_id == Thread::get_caller_id()) {
+                    SharedGL43Context::ScopedScope gl43;
+                    if (gl43.is_active()) {
+                        ViewportRenderState &st = it->second;
+                        if (st.gbuf_fbo) glDeleteFramebuffers(1, &st.gbuf_fbo);
+                        if (st.gbuf_normal_rough) glDeleteTextures(1, &st.gbuf_normal_rough);
+                        if (st.gbuf_albedo_metal) glDeleteTextures(1, &st.gbuf_albedo_metal);
+                        if (st.gbuf_extra) glDeleteTextures(1, &st.gbuf_extra);
+                        if (st.gbuf_depth) glDeleteTextures(1, &st.gbuf_depth);
+                        if (st.rt_work_a) glDeleteTextures(1, &st.rt_work_a);
+                        if (st.rt_work_b) glDeleteTextures(1, &st.rt_work_b);
+                        if (st.rt_history_tex[0]) glDeleteTextures(1, &st.rt_history_tex[0]);
+                        if (st.rt_history_tex[1]) glDeleteTextures(1, &st.rt_history_tex[1]);
+                    }
+                }
+                it = viewport_states.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
 }
 
 void RTReflections::_notification(int p_what) {
@@ -2521,6 +2690,7 @@ void RTReflections::_notification(int p_what) {
             if (VisualServer::get_singleton() && VisualServer::get_singleton()->is_connected("frame_pre_draw", this, "_on_frame_pre_draw")) {
                 VisualServer::get_singleton()->disconnect("frame_pre_draw", this, "_on_frame_pre_draw");
             }
+            GL43EffectHelpers::release_rt_shader_init_owner(this);
             clear_attached_passes();
             _unregister_scene_hook();
         } break;
@@ -2528,6 +2698,7 @@ void RTReflections::_notification(int p_what) {
         case NOTIFICATION_PROCESS: {
             if (!enabled) {
                 clear_attached_passes();
+                _detach_all_viewports();
                 MutexLock lock(scene_mutex);
                 snapshot.valid = false;
                 return;
@@ -2563,21 +2734,26 @@ void RTReflections::invalidate_blas_cache() {
 void RTReflections::set_enabled(bool p_enabled) {
     enabled = p_enabled;
     if (!enabled) {
+        GL43EffectHelpers::release_rt_shader_init_owner(this);
         clear_attached_passes();
-        history_valid = false;
+        _detach_all_viewports();
     }
 }
 
 void RTReflections::set_editor_preview(bool p_preview) {
     editor_preview = p_preview;
     if (!editor_preview && Engine::get_singleton()->is_editor_hint()) {
+        GL43EffectHelpers::release_rt_shader_init_owner(this);
         clear_attached_passes();
-        history_valid = false;
+        _detach_all_viewports();
     }
 }
 
 void RTReflections::set_auto_composite(bool p_auto) {
     auto_composite = p_auto;
+    if (!auto_composite) {
+        _detach_all_viewports();
+    }
 }
 
 void RTReflections::set_auto_attach_materials(bool p_auto) {
@@ -2593,14 +2769,14 @@ void RTReflections::set_reflection_scale(float p_scale) {
     float clamped = CLAMP(p_scale, 0.15f, 1.0f);
     if (std::abs(clamped - reflection_scale) > 0.001f) {
         reflection_scale = clamped;
-        history_valid = false;
+        _reset_history();
     }
 }
 
 void RTReflections::set_temporal_accumulation(bool p_enable) {
     if (temporal_accumulation != p_enable) {
         temporal_accumulation = p_enable;
-        history_valid = false;
+        _reset_history();
         _change_notify();
     }
 }
@@ -3003,7 +3179,7 @@ void RTReflections::apply_quality_preset(QualityPreset p_preset) {
             light_cull_distance = 300.0f;
         } break;
     }
-    history_valid = false;
+    _reset_history();
     tex_pool.mark_reset_needed();
     invalidate_blas_cache();
     _change_notify();
@@ -3150,21 +3326,26 @@ void RTReflections::collect_scene_snapshot() {
     Viewport *my_vp = get_viewport();
     if (!tree || !my_vp) return;
 
-    Viewport *cam_vp = nullptr;
-    Camera *cam = nullptr;
-    if (!GL43EffectHelpers::find_primary_camera_and_viewport(this, my_vp, cam_vp, cam)) {
+    std::vector<std::pair<Viewport *, Camera *>> active_vps;
+    GL43EffectHelpers::find_active_viewports(this, my_vp, active_vps);
+    if (active_vps.empty()) {
         clear_attached_passes();
         MutexLock lock(scene_mutex);
+        vp_collect_counter++;
+        _prune_stale_viewports();
         snapshot.valid = false;
         return;
     }
 
-    Size2 vp_size = cam_vp->get_size();
-    if (vp_size.x < 4 || vp_size.y < 4) return;
+    Viewport *cam_vp = active_vps[0].first;
+    Camera *cam = active_vps[0].second;
 
-    uint32_t cam_cull_mask = cam->get_cull_mask();
+    uint32_t any_cam_cull_mask = 0;
+    for (size_t vi = 0; vi < active_vps.size(); vi++) {
+        any_cam_cull_mask |= active_vps[vi].second->get_cull_mask();
+    }
     uint32_t refl_mask = reflection_cull_mask;
-    uint32_t view_mask = reflection_viewing_cull_mask & cam_cull_mask;
+    uint32_t view_mask = reflection_viewing_cull_mask & any_cam_cull_mask;
 
     std::vector<MeshInstance *> meshes;
     std::vector<MultiMeshInstance *> multimeshes;
@@ -3243,55 +3424,84 @@ void RTReflections::collect_scene_snapshot() {
 
     MutexLock lock(scene_mutex);
     snapshot_counter++;
+    vp_collect_counter++;
 
     raytracer.rebuild_blas_cache(meshes, extra_meshes, _get_simplification_config(), blas_builds_per_frame);
 
-    int target_w = MAX(1, (int)(vp_size.x * reflection_scale));
-    int target_h = MAX(1, (int)(vp_size.y * reflection_scale));
-    if (target_w != tex_w || target_h != tex_h) {
-        tex_w = target_w;
-        tex_h = target_h;
-        history_valid = false;
-        Ref<Image> init_img;
-        init_img.instance();
-        init_img->create(tex_w, tex_h, false, Image::FORMAT_RGBAH);
-        init_img->fill(Color(0.0f, 0.0f, 0.0f, -1.0f));
-        refl_texture->create_from_image(init_img, Texture::FLAG_MIPMAPS | Texture::FLAG_FILTER);
+    snapshot.viewports.clear();
+    for (size_t vi = 0; vi < active_vps.size(); vi++) {
+        Viewport *vp = active_vps[vi].first;
+        Camera *vcam = active_vps[vi].second;
+        Size2 vsz = vp->get_size();
+        int target_w = MAX(1, (int)(vsz.x * reflection_scale));
+        int target_h = MAX(1, (int)(vsz.y * reflection_scale));
 
-        Ref<Image> meta_img;
-        meta_img.instance();
-        meta_img->create(tex_w, tex_h, false, Image::FORMAT_RGBAH);
-        meta_img->fill(Color(0.0f, 0.0f, 0.0f, -1.0f));
-        composite_meta_texture->create_from_image(meta_img, Texture::FLAG_FILTER);
+        ViewportRenderState &vst = _get_or_create_vp_state(vp);
+        if (target_w != vst.tex_w || target_h != vst.tex_h) {
+            vst.tex_w = target_w;
+            vst.tex_h = target_h;
+            vst.history_valid = false;
+            Ref<Image> init_img;
+            init_img.instance();
+            init_img->create(target_w, target_h, false, Image::FORMAT_RGBAH);
+            init_img->fill(Color(0.0f, 0.0f, 0.0f, -1.0f));
+            vst.refl_texture->create_from_image(init_img, Texture::FLAG_MIPMAPS | Texture::FLAG_FILTER);
+
+            Ref<Image> meta_img;
+            meta_img.instance();
+            meta_img->create(target_w, target_h, false, Image::FORMAT_RGBAH);
+            meta_img->fill(Color(0.0f, 0.0f, 0.0f, -1.0f));
+            vst.composite_meta_texture->create_from_image(meta_img, Texture::FLAG_FILTER);
+        }
+
+        if (vi == 0) {
+            refl_texture = vst.refl_texture;
+            composite_meta_texture = vst.composite_meta_texture;
+        }
+
+        Transform vxf = vcam->get_camera_transform();
+        CameraMatrix view_cm, proj_cm, vp_cm, inv_proj_cm, inv_vp_cm;
+        GL43EffectHelpers::compute_camera_matrices(vcam, vsz, view_cm, proj_cm, vp_cm, inv_proj_cm, inv_vp_cm);
+
+        ViewportSnapshot vsnap;
+        vsnap.vp_id = vp->get_viewport_rid().get_id();
+        vsnap.vp_rid = vp->get_viewport_rid();
+        vsnap.refl_w = target_w;
+        vsnap.refl_h = target_h;
+        vsnap.cam_cull_mask = vcam->get_cull_mask();
+        vsnap.cam_pos[0] = (float)vxf.origin.x;
+        vsnap.cam_pos[1] = (float)vxf.origin.y;
+        vsnap.cam_pos[2] = (float)vxf.origin.z;
+        GL43EffectHelpers::camera_matrix_to_float16(view_cm, vsnap.view_mat);
+        GL43EffectHelpers::camera_matrix_to_float16(proj_cm, vsnap.proj_mat);
+        GL43EffectHelpers::camera_matrix_to_float16(vp_cm, vsnap.view_proj_mat);
+        GL43EffectHelpers::camera_matrix_to_float16(inv_vp_cm, vsnap.inv_view_proj);
+        GL43EffectHelpers::extract_frustum_planes(vsnap.view_proj_mat, vsnap.cam_frustum_planes);
+        snapshot.viewports.push_back(vsnap);
     }
-
-    snapshot.viewport_w = tex_w;
-    snapshot.viewport_h = tex_h;
+    _prune_stale_viewports();
 
     Transform cam_xform = cam->get_camera_transform();
-    snapshot.cam_pos[0] = (float)cam_xform.origin.x;
-    snapshot.cam_pos[1] = (float)cam_xform.origin.y;
-    snapshot.cam_pos[2] = (float)cam_xform.origin.z;
-
-    CameraMatrix view_cm, proj_cm, vp_cm, inv_proj_cm, inv_vp_cm;
-    GL43EffectHelpers::compute_camera_matrices(cam, vp_size, view_cm, proj_cm, vp_cm, inv_proj_cm, inv_vp_cm);
-
-    GL43EffectHelpers::camera_matrix_to_float16(view_cm, snapshot.view_mat);
-    GL43EffectHelpers::camera_matrix_to_float16(proj_cm, snapshot.proj_mat);
-    GL43EffectHelpers::camera_matrix_to_float16(vp_cm, snapshot.view_proj_mat);
-    GL43EffectHelpers::camera_matrix_to_float16(inv_vp_cm, snapshot.inv_view_proj);
-
-    float frustum_planes[6][4];
-    GL43EffectHelpers::extract_frustum_planes(snapshot.view_proj_mat, frustum_planes);
+    auto get_closest_cam_pos = [&](const Vector3 &p_pos) -> Vector3 {
+        Vector3 best = cam_xform.origin;
+        if (active_vps.size() > 1) {
+            real_t best_d2 = p_pos.distance_squared_to(best);
+            for (size_t vi = 1; vi < active_vps.size(); vi++) {
+                Vector3 cpos = active_vps[vi].second->get_camera_transform().origin;
+                real_t d2 = p_pos.distance_squared_to(cpos);
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best = cpos;
+                }
+            }
+        }
+        return best;
+    };
 
     Ref<World> world = cam_vp->find_world();
     if (world.is_null()) world = my_vp->find_world();
     Ref<Environment> env = world.is_valid() ? world->get_environment() : Ref<Environment>();
     if (env.is_null() && world.is_valid()) env = world->get_fallback_environment();
-
-    if (VisualServer::get_singleton()) {
-        snapshot.color_tex_rid = VisualServer::get_singleton()->viewport_get_texture(cam_vp->get_viewport_rid(), VS::VIEWPORT_TEXTURE_BUFFER_COLOR);
-    }
 
     // =========================================================
     // SKY RESOLUTION (Environment / Custom Sky / Custom Color)
@@ -3472,7 +3682,7 @@ void RTReflections::collect_scene_snapshot() {
             gl.dir_type[3] = 0.0f;
         } else {
             float range = l->get_param(Light::PARAM_RANGE);
-            float dist_to_cam = MAX(0.0f, (float)lx.origin.distance_to(cam_xform.origin) - range);
+            float dist_to_cam = MAX(0.0f, (float)lx.origin.distance_to(get_closest_cam_pos(lx.origin)) - range);
             if (dist_to_cam > max_local_light_dist) continue;
             if (dist_to_cam > max_local_shadow_dist) gl.spot_params[2] = 0.0f;
 
@@ -3626,14 +3836,14 @@ void RTReflections::collect_scene_snapshot() {
         uint32_t layer_mask = mi->get_layer_mask();
         bool in_refl_mask = (layer_mask & reflection_cull_mask) != 0;
         bool in_view_mask = (layer_mask & reflection_viewing_cull_mask) != 0;
-        bool cam_visible = (layer_mask & cam_cull_mask) != 0;
+        bool cam_visible = (layer_mask & any_cam_cull_mask) != 0;
         bool shadows_only = (mi->get_cast_shadows_setting() == GeometryInstance::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
 
         int32_t inst_idx = -1;
         if (!raytracer.add_mesh_instance(
                 mi,
                 (int32_t)snapshot.materials.size(),
-                cam_xform.origin,
+                get_closest_cam_pos(mi->get_global_transform().origin),
                 mesh_cull_distance,
                 mesh_cull_min_angle,
                 reflection_scale,
@@ -3646,8 +3856,6 @@ void RTReflections::collect_scene_snapshot() {
         }
 
         GL43Raytracer::InstanceEntry &inst = raytracer.get_instance_mutable(inst_idx);
-        bool in_frustum = !frustum_cull_gbuffer || GL43EffectHelpers::aabb_in_frustum(inst.world_aabb, frustum_planes);
-        inst.draw_in_gbuf = inst.draw_in_gbuf && in_frustum;
 
         bool any_opaque_or_cutout = false;
         bool any_transparent = false;
@@ -3675,14 +3883,14 @@ void RTReflections::collect_scene_snapshot() {
         uint32_t layer_mask = mmi->get_layer_mask();
         bool in_refl_mask = (layer_mask & reflection_cull_mask) != 0;
         bool in_view_mask = (layer_mask & reflection_viewing_cull_mask) != 0;
-        bool cam_visible = (layer_mask & cam_cull_mask) != 0;
+        bool cam_visible = (layer_mask & any_cam_cull_mask) != 0;
         bool shadows_only = (mmi->get_cast_shadows_setting() == GeometryInstance::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
 
         size_t first_idx = raytracer.get_instances().size();
         if (!raytracer.add_multimesh_instance(
                 mmi,
                 (int32_t)snapshot.materials.size(),
-                cam_xform.origin,
+                get_closest_cam_pos(mmi->get_global_transform().origin),
                 mesh_cull_distance,
                 mesh_cull_min_angle,
                 reflection_scale,
@@ -3707,8 +3915,6 @@ void RTReflections::collect_scene_snapshot() {
         size_t end_idx = raytracer.get_instances().size();
         for (size_t k = first_idx; k < end_idx; k++) {
             GL43Raytracer::InstanceEntry &inst = raytracer.get_instance_mutable(k);
-            bool in_frustum = !frustum_cull_gbuffer || GL43EffectHelpers::aabb_in_frustum(inst.world_aabb, frustum_planes);
-            inst.draw_in_gbuf = inst.draw_in_gbuf && in_frustum;
             inst.user_flags = uflags;
             if (inst.draw_in_gbuf && (uflags & INST_FLAG_HAS_TRANSPARENT)) {
                 snapshot.has_transparent_gbuf = true;
@@ -3727,7 +3933,7 @@ void RTReflections::collect_scene_snapshot() {
         uint32_t layer_mask = csg->get_layer_mask();
         bool in_refl_mask = (layer_mask & reflection_cull_mask) != 0;
         bool in_view_mask = (layer_mask & reflection_viewing_cull_mask) != 0;
-        bool cam_visible = (layer_mask & cam_cull_mask) != 0;
+        bool cam_visible = (layer_mask & any_cam_cull_mask) != 0;
         bool shadows_only = (csg->get_cast_shadows_setting() == GeometryInstance::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
 
         int32_t inst_idx = -1;
@@ -3737,7 +3943,7 @@ void RTReflections::collect_scene_snapshot() {
                 layer_mask,
                 csg->get_cast_shadows_setting(),
                 (int32_t)snapshot.materials.size(),
-                cam_xform.origin,
+                get_closest_cam_pos(csg->get_global_transform().origin),
                 mesh_cull_distance,
                 mesh_cull_min_angle,
                 reflection_scale,
@@ -3749,8 +3955,6 @@ void RTReflections::collect_scene_snapshot() {
         }
 
         GL43Raytracer::InstanceEntry &inst = raytracer.get_instance_mutable(inst_idx);
-        bool in_frustum = !frustum_cull_gbuffer || GL43EffectHelpers::aabb_in_frustum(inst.world_aabb, frustum_planes);
-        inst.draw_in_gbuf = inst.draw_in_gbuf && in_frustum;
 
         bool any_opaque_or_cutout = false;
         bool any_transparent = false;
@@ -3786,115 +3990,155 @@ void RTReflections::collect_scene_snapshot() {
 }
 
 bool RTReflections::init_gl_extensions_and_shaders() {
-    if (gl_attempted) return gl_ready;
-    gl_attempted = true;
+    if (gl_ready) return true;
+    if (gl_failed) return false;
     gl_thread_id = Thread::get_caller_id();
 
     if (!SharedGL43Context::get_singleton()->is_available()) {
         ERR_PRINT("RTReflections: Shared OpenGL 4.3 context not available.");
+        gl_failed = true;
+        GL43EffectHelpers::release_rt_shader_init_owner(this);
         return false;
     }
 
-    if (!raytracer.init_gl()) {
-        return false;
-    }
-    if (!tex_pool.init_gl("RTReflections")) {
+    if (!GL43EffectHelpers::acquire_rt_shader_init_slot(this)) {
         return false;
     }
 
-    gbuf_program = GL43EffectHelpers::link_vf_program(GBUF_VERT_GLSL, GBUF_FRAG_GLSL, "RTReflections", "GBuffer");
-    sh_program = GL43EffectHelpers::link_compute_program(SH_COMPUTE_GLSL, "RTReflections", "SkySH");
-    String rt_src = String(RT_COMPUTE_HEADER_GLSL) + GL43Raytracer::get_glsl_common() + RT_COMPUTE_BODY_GLSL;
-    rt_program = GL43EffectHelpers::link_compute_program(rt_src.utf8().get_data(), "RTReflections", "Compute");
-    reconstruct_program = GL43EffectHelpers::link_compute_program(RECONSTRUCT_COMPUTE_GLSL, "RTReflections", "Reconstruct");
-    denoise_program = GL43EffectHelpers::link_compute_program(DENOISE_COMPUTE_GLSL, "RTReflections", "Denoise");
-    mipmap_program = GL43EffectHelpers::link_compute_program(REFL_MIPMAP_COMPUTE_GLSL, "RTReflections", "Mipmap");
-    composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), COMPOSITE_FRAG_GLSL, "RTReflections", "Composite");
-    if (!gbuf_program || !sh_program || !rt_program || !reconstruct_program || !denoise_program || !mipmap_program || !composite_program) return false;
+    switch (gl_init_step) {
+        case 0: {
+            if (!raytracer.init_gl() || !tex_pool.init_gl("RTReflections")) {
+                gl_failed = true;
+                GL43EffectHelpers::release_rt_shader_init_owner(this);
+                return false;
+            }
+            glGenSamplers(1, &pano_sampler_mip);
+            glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    glGenSamplers(1, &pano_sampler_mip);
-    glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glSamplerParameteri(pano_sampler_mip, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glGenSamplers(1, &pano_sampler_nomip);
+            glSamplerParameteri(pano_sampler_nomip, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glSamplerParameteri(pano_sampler_nomip, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glSamplerParameteri(pano_sampler_nomip, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glSamplerParameteri(pano_sampler_nomip, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    glGenSamplers(1, &pano_sampler_nomip);
-    glSamplerParameteri(pano_sampler_nomip, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glSamplerParameteri(pano_sampler_nomip, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glSamplerParameteri(pano_sampler_nomip, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glSamplerParameteri(pano_sampler_nomip, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            uint8_t white[4] = { 255, 255, 255, 255 };
+            glActiveTexture(GL_TEXTURE0);
+            glGenTextures(1, &dummy_white_tex);
+            glBindTexture(GL_TEXTURE_2D, dummy_white_tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glBindTexture(GL_TEXTURE_2D, 0);
 
-    uint8_t white[4] = { 255, 255, 255, 255 };
-    glActiveTexture(GL_TEXTURE0);
-    glGenTextures(1, &dummy_white_tex);
-    glBindTexture(GL_TEXTURE_2D, dummy_white_tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glBindTexture(GL_TEXTURE_2D, 0);
+            glGenBuffers(1, &ssbo_materials);
+            glGenBuffers(1, &ssbo_lights);
+            glGenBuffers(1, &ssbo_sky_sh);
 
-    glGenBuffers(1, &ssbo_materials);
-    glGenBuffers(1, &ssbo_lights);
-    glGenBuffers(1, &ssbo_sky_sh);
+            float zero_sh[9 * 4] = {};
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_sky_sh);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(zero_sh), zero_sh, GL_DYNAMIC_DRAW);
 
-    float zero_sh[9 * 4] = {};
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_sky_sh);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(zero_sh), zero_sh, GL_DYNAMIC_DRAW);
-
-    gl_ready = true;
-    return true;
+            gbuf_program = GL43EffectHelpers::link_vf_program(GBUF_VERT_GLSL, GBUF_FRAG_GLSL, "RTReflections", "GBuffer");
+            if (!gbuf_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+            gl_init_step = 1;
+            return false;
+        }
+        case 1: {
+            sh_program = GL43EffectHelpers::link_compute_program(SH_COMPUTE_GLSL, "RTReflections", "SkySH");
+            if (!sh_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+            gl_init_step = 2;
+            return false;
+        }
+        case 2: {
+            String rt_src = String(RT_COMPUTE_HEADER_GLSL) + GL43Raytracer::get_glsl_common() + RT_COMPUTE_BODY_GLSL;
+            rt_program = GL43EffectHelpers::link_compute_program(rt_src.utf8().get_data(), "RTReflections", "Compute");
+            if (!rt_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+            gl_init_step = 3;
+            return false;
+        }
+        case 3: {
+            reconstruct_program = GL43EffectHelpers::link_compute_program(RECONSTRUCT_COMPUTE_GLSL, "RTReflections", "Reconstruct");
+            if (!reconstruct_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+            gl_init_step = 4;
+            return false;
+        }
+        case 4: {
+            denoise_program = GL43EffectHelpers::link_compute_program(DENOISE_COMPUTE_GLSL, "RTReflections", "Denoise");
+            if (!denoise_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+            gl_init_step = 5;
+            return false;
+        }
+        case 5: {
+            mipmap_program = GL43EffectHelpers::link_compute_program(REFL_MIPMAP_COMPUTE_GLSL, "RTReflections", "Mipmap");
+            if (!mipmap_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+            gl_init_step = 6;
+            return false;
+        }
+        case 6: {
+            composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), COMPOSITE_FRAG_GLSL, "RTReflections", "Composite");
+            if (!composite_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+            gl_init_step = 7;
+            gl_ready = true;
+            GL43EffectHelpers::release_rt_shader_init_owner(this);
+            return true;
+        }
+    }
+    return gl_ready;
 }
 
-void RTReflections::ensure_gbuffer_size(int w, int h) {
-    if (gbuf_fbo != 0 && gbuf_w == w && gbuf_h == h) return;
-    gbuf_w = w; gbuf_h = h;
+void RTReflections::ensure_gbuffer_size(ViewportRenderState &r_state, int w, int h) {
+    if (r_state.gbuf_fbo != 0 && r_state.gbuf_w == w && r_state.gbuf_h == h) return;
+    r_state.gbuf_w = w; r_state.gbuf_h = h;
 
-    if (gbuf_fbo == 0) {
-        glGenFramebuffers(1, &gbuf_fbo);
-        glGenTextures(1, &gbuf_albedo_metal);
-        glGenTextures(1, &gbuf_extra);
+    if (r_state.gbuf_fbo == 0) {
+        glGenFramebuffers(1, &r_state.gbuf_fbo);
+        glGenTextures(1, &r_state.gbuf_albedo_metal);
+        glGenTextures(1, &r_state.gbuf_extra);
     }
 
     glActiveTexture(GL_TEXTURE0);
-    GL43EffectHelpers::ensure_rgba16f_texture(gbuf_normal_rough, w, h, GL_NEAREST);
+    GL43EffectHelpers::ensure_rgba16f_texture(r_state.gbuf_normal_rough, w, h, GL_NEAREST);
 
-    glBindTexture(GL_TEXTURE_2D, gbuf_albedo_metal);
+    glBindTexture(GL_TEXTURE_2D, r_state.gbuf_albedo_metal);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-    glBindTexture(GL_TEXTURE_2D, gbuf_extra);
+    glBindTexture(GL_TEXTURE_2D, r_state.gbuf_extra);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-    GL43EffectHelpers::ensure_depth24_texture(gbuf_depth, w, h);
+    GL43EffectHelpers::ensure_depth24_texture(r_state.gbuf_depth, w, h);
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, gbuf_fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gbuf_normal_rough, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, gbuf_albedo_metal, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, gbuf_extra, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, gbuf_depth, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, r_state.gbuf_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r_state.gbuf_normal_rough, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, r_state.gbuf_albedo_metal, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, r_state.gbuf_extra, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, r_state.gbuf_depth, 0);
     GLenum bufs[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
     glDrawBuffers(3, bufs);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-void RTReflections::ensure_work_textures(int w, int h, bool need_history) {
-    bool size_changed = (work_w != w || work_h != h);
+void RTReflections::ensure_work_textures(ViewportRenderState &r_state, int w, int h, bool need_history) {
+    bool size_changed = (r_state.work_w != w || r_state.work_h != h);
     if (size_changed) {
-        work_w = w;
-        work_h = h;
-        history_valid = false;
+        r_state.work_w = w;
+        r_state.work_h = h;
+        r_state.history_valid = false;
     }
 
     glActiveTexture(GL_TEXTURE0);
-    if (size_changed || rt_work_a == 0) GL43EffectHelpers::ensure_rgba16f_texture(rt_work_a, w, h, GL_LINEAR);
-    if (size_changed || rt_work_b == 0) GL43EffectHelpers::ensure_rgba16f_texture(rt_work_b, w, h, GL_LINEAR);
-    if (need_history && (size_changed || rt_history_tex[0] == 0 || rt_history_tex[1] == 0)) {
-        GL43EffectHelpers::ensure_rgba16f_texture(rt_history_tex[0], w, h, GL_LINEAR);
-        GL43EffectHelpers::ensure_rgba16f_texture(rt_history_tex[1], w, h, GL_LINEAR);
+    if (size_changed || r_state.rt_work_a == 0) GL43EffectHelpers::ensure_rgba16f_texture(r_state.rt_work_a, w, h, GL_LINEAR);
+    if (size_changed || r_state.rt_work_b == 0) GL43EffectHelpers::ensure_rgba16f_texture(r_state.rt_work_b, w, h, GL_LINEAR);
+    if (need_history && (size_changed || r_state.rt_history_tex[0] == 0 || r_state.rt_history_tex[1] == 0)) {
+        GL43EffectHelpers::ensure_rgba16f_texture(r_state.rt_history_tex[0], w, h, GL_LINEAR);
+        GL43EffectHelpers::ensure_rgba16f_texture(r_state.rt_history_tex[1], w, h, GL_LINEAR);
     }
     glBindTexture(GL_TEXTURE_2D, 0);
 }
@@ -3907,21 +4151,36 @@ void RTReflections::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_
         return;
     }
 
+    RID refl_rid;
+    RID meta_rid;
+    uint32_t vp_gbuf_nr = 0;
+    uint32_t vp_gbuf_d = 0;
     float view_mat[16] = {};
     {
         MutexLock lock(scene_mutex);
-        if (!snapshot.valid || snapshot.color_tex_rid != p_ctx.color_tex_rid) {
+        if (!snapshot.valid) {
             return;
         }
-        std::memcpy(view_mat, snapshot.view_mat, sizeof(view_mat));
+        for (const auto &kv : viewport_states) {
+            if (kv.second.color_tex_rid == p_ctx.color_tex_rid && kv.second.active_composite &&
+                    kv.second.refl_texture.is_valid() && kv.second.composite_meta_texture.is_valid() &&
+                    kv.second.gbuf_normal_rough != 0 && kv.second.gbuf_depth != 0) {
+                refl_rid = kv.second.refl_texture->get_rid();
+                meta_rid = kv.second.composite_meta_texture->get_rid();
+                vp_gbuf_nr = kv.second.gbuf_normal_rough;
+                vp_gbuf_d = kv.second.gbuf_depth;
+                std::memcpy(view_mat, kv.second.view_mat, sizeof(view_mat));
+                break;
+            }
+        }
     }
-    if (gbuf_normal_rough == 0 || gbuf_depth == 0) return;
+    if (!refl_rid.is_valid() || !meta_rid.is_valid() || vp_gbuf_nr == 0 || vp_gbuf_d == 0) return;
 
     RasterizerStorageGLES3 *rs = dynamic_cast<RasterizerStorageGLES3 *>(VSG::storage);
     if (!rs) return;
 
-    RasterizerStorageGLES3::Texture *godot_tex = rs->texture_owner.getornull(refl_texture->get_rid());
-    RasterizerStorageGLES3::Texture *godot_meta_tex = rs->texture_owner.getornull(composite_meta_texture->get_rid());
+    RasterizerStorageGLES3::Texture *godot_tex = rs->texture_owner.getornull(refl_rid);
+    RasterizerStorageGLES3::Texture *godot_meta_tex = rs->texture_owner.getornull(meta_rid);
     if (!godot_tex || godot_tex->tex_id == 0 || !godot_meta_tex || godot_meta_tex->tex_id == 0) return;
 
     glUseProgram(composite_program);
@@ -3939,11 +4198,11 @@ void RTReflections::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_
     glUniform1i(glGetUniformLocation(composite_program, "uDepthTex"), 2);
 
     glActiveTexture(GL_TEXTURE3);
-    glBindTexture(GL_TEXTURE_2D, gbuf_normal_rough);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)vp_gbuf_nr);
     glUniform1i(glGetUniformLocation(composite_program, "uGNormalRough"), 3);
 
     glActiveTexture(GL_TEXTURE4);
-    glBindTexture(GL_TEXTURE_2D, gbuf_depth);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)vp_gbuf_d);
     glUniform1i(glGetUniformLocation(composite_program, "uGDepth"), 4);
 
     glUniform1f(glGetUniformLocation(composite_program, "uIntensity"), reflection_intensity);
@@ -3962,15 +4221,16 @@ void RTReflections::_on_scene_hook(const GL43EffectHelpers::SceneHookContext &p_
 }
 
 void RTReflections::_on_frame_pre_draw() {
-    if (!enabled) {
+    if (!hook_registered || !is_inside_tree()) return;
+
+    bool in_editor = Engine::get_singleton()->is_editor_hint();
+    if (!enabled || (in_editor && !editor_preview) || !get_viewport()) {
+        GL43EffectHelpers::release_rt_shader_init_owner(this);
+        _detach_all_viewports();
         return;
     }
 
-    bool in_editor = Engine::get_singleton()->is_editor_hint();
     if (in_editor) {
-        if (!editor_preview) {
-            return;
-        }
         process_frame_counter++;
         if (update_interval <= 1 || (process_frame_counter % (uint64_t)update_interval) == 0) {
             collect_scene_snapshot();
@@ -3985,16 +4245,17 @@ void RTReflections::_on_frame_pre_draw() {
     if (!rs) return;
 
     MutexLock lock(scene_mutex);
-    if (!snapshot.valid || snapshot.viewport_w <= 0 || snapshot.viewport_h <= 0) return;
-
-    RasterizerStorageGLES3::Texture *godot_tex = rs->texture_owner.getornull(refl_texture->get_rid());
-    RasterizerStorageGLES3::Texture *godot_meta_tex = rs->texture_owner.getornull(composite_meta_texture->get_rid());
-    if (!godot_tex || godot_tex->tex_id == 0 || !godot_meta_tex || godot_meta_tex->tex_id == 0) return;
-    if (godot_tex->width != snapshot.viewport_w || godot_tex->height != snapshot.viewport_h) return;
-    if (godot_meta_tex->width != snapshot.viewport_w || godot_meta_tex->height != snapshot.viewport_h) return;
+    if (!snapshot.valid || snapshot.viewports.empty()) return;
 
     SharedGL43Context::ScopedScope gl43;
     if (!gl43.is_active()) return;
+
+    if (frame_fence) {
+        if (!SharedGL43Context::get_singleton()->wait_fence(frame_fence, 16000000ULL)) {
+            return;
+        }
+        frame_fence = nullptr;
+    }
 
     if (!init_gl_extensions_and_shaders()) return;
 
@@ -4014,66 +4275,7 @@ void RTReflections::_on_frame_pre_draw() {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, ssbo_sky_sh);
 
     // =========================================================
-    // 1. G-BUFFER PASS (Pass 0: Opaque/Scissor, Pass 1: Transparent)
-    // =========================================================
-    ensure_gbuffer_size(snapshot.viewport_w, snapshot.viewport_h);
-    glBindFramebuffer(GL_FRAMEBUFFER, gbuf_fbo);
-    glViewport(0, 0, snapshot.viewport_w, snapshot.viewport_h);
-    glFrontFace(GL_CW);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    glDepthMask(GL_TRUE);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glClearDepth(1.0);
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-    glUseProgram(gbuf_program);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, tex_pool.get_tex_array());
-    glUniform1i(glGetUniformLocation(gbuf_program, "uTexArray"), 0);
-    glUniformMatrix4fv(glGetUniformLocation(gbuf_program, "uViewProj"), 1, GL_FALSE, snapshot.view_proj_mat);
-    glUniform1i(glGetUniformLocation(gbuf_program, "uRespectCullMode"), respect_material_cull_mode ? 1 : 0);
-    glUniform1i(glGetUniformLocation(gbuf_program, "uAlphaConsideration"), alpha_consideration ? 1 : 0);
-    glUniform1f(glGetUniformLocation(gbuf_program, "uTransparentMinAlpha"), transparent_receiver_min_alpha);
-
-    GLint loc_inst_idx = glGetUniformLocation(gbuf_program, "uInstIdx");
-    GLint loc_mat_off = glGetUniformLocation(gbuf_program, "uMatOffset");
-    GLint loc_skip_refl = glGetUniformLocation(gbuf_program, "uSkipReflection");
-    GLint loc_pass = glGetUniformLocation(gbuf_program, "uPass");
-    GLint loc_flip = glGetUniformLocation(gbuf_program, "uFlipFacing");
-
-    auto draw_gbuf_pass = [&](int pass_idx) {
-        glUniform1i(loc_pass, pass_idx);
-        const std::vector<GL43Raytracer::InstanceEntry> &insts = raytracer.get_instances();
-        for (size_t i = 0; i < insts.size(); i++) {
-            const GL43Raytracer::InstanceEntry &inst = insts[i];
-            if (!inst.draw_in_gbuf) continue;
-            if (pass_idx == 0 && !(inst.user_flags & INST_FLAG_HAS_OPAQUE_CUTOUT)) continue;
-            if (pass_idx == 1 && !(inst.user_flags & INST_FLAG_HAS_TRANSPARENT)) continue;
-
-            uint32_t vao = 0;
-            int32_t vcount = 0;
-            if (!raytracer.get_instance_draw_data(i, vao, vcount)) continue;
-            glUniform1i(loc_inst_idx, (int)i);
-            glUniform1i(loc_mat_off, inst.mat_offset);
-            glUniform1i(loc_skip_refl, (inst.user_flags & INST_FLAG_SKIP_REFLECTION) ? 1 : 0);
-            glUniform1i(loc_flip, inst.flip_facing ? 1 : 0);
-            glBindVertexArray((GLuint)vao);
-            glDrawArrays(GL_TRIANGLES, 0, vcount);
-        }
-    };
-
-    draw_gbuf_pass(0);
-    if (alpha_consideration && transparent_receivers && snapshot.has_transparent_gbuf) {
-        draw_gbuf_pass(1);
-    }
-
-    // =========================================================
-    // 2. RESOLVE PANORAMA BINDING & UPDATE SKY L2 SH IRRADIANCE
+    // 1. RESOLVE PANORAMA BINDING & UPDATE SKY L2 SH IRRADIANCE
     // =========================================================
     int use_pano = 0;
     int pano_to_lin = 0;
@@ -4121,244 +4323,324 @@ void RTReflections::_on_frame_pre_draw() {
         SharedGL43Context::get_singleton()->memory_barrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
 
-    // =========================================================
-    // 3. RAY TRACING COMPUTE PASS
-    // =========================================================
     bool need_reconstruct = checkerboard_tracing || temporal_accumulation;
     bool need_denoise = (spatial_denoise_passes > 0);
     bool need_post = need_reconstruct || need_denoise;
     bool allow_stochastic = (ray_samples_per_pixel > 1 || temporal_accumulation || need_denoise);
-
-    if (need_post) {
-        ensure_work_textures(snapshot.viewport_w, snapshot.viewport_h, temporal_accumulation);
-    }
-
-    GLuint rt_target_tex = need_post ? rt_work_a : godot_tex->tex_id;
-
     SharedGL43Context *gl43_ctx = SharedGL43Context::get_singleton();
-    glUseProgram(rt_program);
-    gl43_ctx->bind_image_texture(0, rt_target_tex, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    gl43_ctx->bind_image_texture(1, godot_meta_tex->tex_id, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
-
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, gbuf_normal_rough);
-    glUniform1i(glGetUniformLocation(rt_program, "uGNormalRough"), 0);
-
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, gbuf_albedo_metal);
-    glUniform1i(glGetUniformLocation(rt_program, "uGAlbedoMetal"), 1);
-
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, gbuf_depth);
-    glUniform1i(glGetUniformLocation(rt_program, "uGDepth"), 2);
-
-    glActiveTexture(GL_TEXTURE3);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, tex_pool.get_tex_array());
-    glUniform1i(glGetUniformLocation(rt_program, "uTexArray"), 3);
-
-    glActiveTexture(GL_TEXTURE5);
-    glBindTexture(GL_TEXTURE_2D, gbuf_extra);
-    glUniform1i(glGetUniformLocation(rt_program, "uGExtra"), 5);
-
-    glUniform1i(glGetUniformLocation(rt_program, "uPanoramaTex"), 4);
-    glUniform1i(glGetUniformLocation(rt_program, "uUsePanorama"), use_pano);
-    glUniform1i(glGetUniformLocation(rt_program, "uPanoramaToLinear"), pano_to_lin);
-    glUniform1f(glGetUniformLocation(rt_program, "uSkyEnergy"), snapshot.sky_energy);
-    glUniform1f(glGetUniformLocation(rt_program, "uSkyReflectionEnergy"), sky_reflection_energy);
-    glUniformMatrix3fv(glGetUniformLocation(rt_program, "uSkyInvBasis"), 1, GL_FALSE, snapshot.sky_inv_basis);
-
-    glUniformMatrix4fv(glGetUniformLocation(rt_program, "uInvViewProj"), 1, GL_FALSE, snapshot.inv_view_proj);
-    glUniform3f(glGetUniformLocation(rt_program, "uCamPos"), snapshot.cam_pos[0], snapshot.cam_pos[1], snapshot.cam_pos[2]);
-    glUniform3f(glGetUniformLocation(rt_program, "uSkyTop"), snapshot.sky_top[0], snapshot.sky_top[1], snapshot.sky_top[2]);
-    glUniform3f(glGetUniformLocation(rt_program, "uSkyHorizon"), snapshot.sky_horizon[0], snapshot.sky_horizon[1], snapshot.sky_horizon[2]);
-    glUniform3f(glGetUniformLocation(rt_program, "uSkyGroundHorizon"), snapshot.sky_ground_horizon[0], snapshot.sky_ground_horizon[1], snapshot.sky_ground_horizon[2]);
-    glUniform3f(glGetUniformLocation(rt_program, "uSkyGround"), snapshot.sky_ground[0], snapshot.sky_ground[1], snapshot.sky_ground[2]);
-    glUniform1f(glGetUniformLocation(rt_program, "uSkyCurve"), snapshot.sky_curve);
-    glUniform1f(glGetUniformLocation(rt_program, "uGroundCurve"), snapshot.ground_curve);
-    glUniform1f(glGetUniformLocation(rt_program, "uSkyContrib"), snapshot.sky_contrib);
-    glUniform3f(glGetUniformLocation(rt_program, "uAmbientColor"), snapshot.ambient_color[0], snapshot.ambient_color[1], snapshot.ambient_color[2]);
-    glUniform1f(glGetUniformLocation(rt_program, "uAmbientEnergy"), snapshot.ambient_energy);
-    glUniform1f(glGetUniformLocation(rt_program, "uAmbientRadianceBoost"), ambient_radiance_boost);
-    glUniform1f(glGetUniformLocation(rt_program, "uAmbientBounceApprox"), ambient_bounce_approximation);
-    glUniform1i(glGetUniformLocation(rt_program, "uAmbientAOSamples"), ambient_occlusion_samples);
-    glUniform1f(glGetUniformLocation(rt_program, "uAmbientAORadius"), ambient_occlusion_radius);
-    glUniform1f(glGetUniformLocation(rt_program, "uAmbientAOIntensity"), ambient_occlusion_intensity);
-    glUniform3f(glGetUniformLocation(rt_program, "uSkySunDir"), snapshot.sky_sun_dir[0], snapshot.sky_sun_dir[1], snapshot.sky_sun_dir[2]);
-    glUniform3f(glGetUniformLocation(rt_program, "uSkySunColor"), snapshot.sky_sun_color[0], snapshot.sky_sun_color[1], snapshot.sky_sun_color[2]);
-    glUniform1f(glGetUniformLocation(rt_program, "uSkySunAngleMin"), snapshot.sky_sun_angle_min);
-    glUniform1f(glGetUniformLocation(rt_program, "uSkySunAngleMax"), snapshot.sky_sun_angle_max);
-    glUniform1f(glGetUniformLocation(rt_program, "uSkySunCurve"), snapshot.sky_sun_curve);
-    glUniform1f(glGetUniformLocation(rt_program, "uSkySunEnergy"), snapshot.sky_sun_energy);
 
     float lod_bias = texture_lod_bias + std::max(0.0f, -std::log2(std::max(reflection_scale, 0.125f)));
     float eff_shadow_dist = (trace_shadows && shadow_bounces > 0) ? (shadow_max_distance * (0.35f + 0.65f * reflection_scale)) : 0.0f;
     float eff_ray_dist = max_ray_distance * (0.5f + 0.5f * reflection_scale);
 
-    glUniform1i(glGetUniformLocation(rt_program, "uHasTLAS"), has_tlas ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uNumLights"), (int)snapshot.lights.size());
-    glUniform1i(glGetUniformLocation(rt_program, "uNumDirLights"), snapshot.num_dir_lights);
-    glUniform1i(glGetUniformLocation(rt_program, "uHasAlphaMaterials"), snapshot.has_alpha_materials ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uMaterialCount"), MAX(1, (int)snapshot.materials.size()));
-    glUniform1i(glGetUniformLocation(rt_program, "uMaxBounces"), max_bounces);
-    glUniform1f(glGetUniformLocation(rt_program, "uMaxRoughness"), max_roughness);
-    glUniform1f(glGetUniformLocation(rt_program, "uRoughnessFadeRange"), roughness_fade_range);
-    glUniform1f(glGetUniformLocation(rt_program, "uLodBias"), lod_bias);
-    glUniform1f(glGetUniformLocation(rt_program, "uDistLodStrength"), distance_lod_strength);
-    glUniform1f(glGetUniformLocation(rt_program, "uShadowMaxDist"), eff_shadow_dist);
-    glUniform1i(glGetUniformLocation(rt_program, "uShadowBounces"), trace_shadows ? shadow_bounces : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uPbrTexBounces"), pbr_texture_bounces);
-    glUniform1i(glGetUniformLocation(rt_program, "uBounceLocalLights"), bounce_local_lights ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uNormalMapsInBounces"), normal_maps_in_bounces ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uRespectCullMode"), respect_material_cull_mode ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uEnvFallback"), final_bounce_env_fallback ? 1 : 0);
-    glUniform1f(glGetUniformLocation(rt_program, "uMaxRayDistance"), eff_ray_dist);
-    glUniform1f(glGetUniformLocation(rt_program, "uBounceDistFalloff"), bounce_distance_falloff);
-    glUniform1f(glGetUniformLocation(rt_program, "uBounceThroughputCutoff"), bounce_throughput_threshold);
-    glUniform1f(glGetUniformLocation(rt_program, "uRayBias"), ray_origin_bias);
-    glUniform1f(glGetUniformLocation(rt_program, "uShadowBias"), shadow_ray_bias);
-    glUniform1i(glGetUniformLocation(rt_program, "uSamplesPerPixel"), ray_samples_per_pixel);
-    glUniform1f(glGetUniformLocation(rt_program, "uGlossySpread"), glossy_roughness_spread);
-    glUniform1i(glGetUniformLocation(rt_program, "uAllowStochastic"), allow_stochastic ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uTemporalAccum"), temporal_accumulation ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uCheckerboard"), checkerboard_tracing ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uFrameIdx"), (int)(frame_counter & 0x7FFFFFFF));
-    glUniform1i(glGetUniformLocation(rt_program, "uAlphaConsideration"), alpha_consideration ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uAlphaRayTransparency"), alpha_ray_transparency ? 1 : 0);
-    glUniform1i(glGetUniformLocation(rt_program, "uAlphaMaxSteps"), alpha_max_steps);
-    glUniform1i(glGetUniformLocation(rt_program, "uAlphaShadowTransmission"), alpha_shadow_transmission ? 1 : 0);
-
-    GLuint gx = (GLuint)((snapshot.viewport_w + 7) / 8);
-    GLuint gy = (GLuint)((snapshot.viewport_h + 7) / 8);
-    gl43_ctx->dispatch_compute(gx, gy, 1);
-    gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-
     // =========================================================
-    // 4. CHECKERBOARD / TEMPORAL RECONSTRUCTION + SPATIAL DENOISE
+    // 2. PER-VIEWPORT G-BUFFER, RAY TRACE, RECONSTRUCT & DENOISE
     // =========================================================
-    if (need_post) {
-        GLuint cur_tex = rt_work_a;
+    size_t rr_vp = snapshot.viewports.empty() ? 0 : (size_t)(vp_rr_index % snapshot.viewports.size());
+    vp_rr_index++;
+    for (size_t vi = 0; vi < snapshot.viewports.size(); vi++) {
+        const ViewportSnapshot &vsnap = snapshot.viewports[vi];
+        auto st_it = viewport_states.find(vsnap.vp_id);
+        if (st_it == viewport_states.end()) continue;
+        ViewportRenderState &vst = st_it->second;
+        if (snapshot.viewports.size() > 1 && vst.has_rendered && vi != rr_vp) continue;
 
-        if (need_reconstruct) {
-            int next_hist = 1 - history_idx;
-            GLuint out_hist = temporal_accumulation ? rt_history_tex[next_hist] : rt_work_b;
-            GLuint in_hist = (temporal_accumulation && history_valid) ? rt_history_tex[history_idx] : dummy_white_tex;
+        RasterizerStorageGLES3::Texture *godot_tex = rs->texture_owner.getornull(vst.refl_texture->get_rid());
+        RasterizerStorageGLES3::Texture *godot_meta_tex = rs->texture_owner.getornull(vst.composite_meta_texture->get_rid());
+        if (!godot_tex || godot_tex->tex_id == 0 || !godot_meta_tex || godot_meta_tex->tex_id == 0) continue;
+        if (godot_tex->width != vsnap.refl_w || godot_tex->height != vsnap.refl_h) continue;
+        if (godot_meta_tex->width != vsnap.refl_w || godot_meta_tex->height != vsnap.refl_h) continue;
 
-            glUseProgram(reconstruct_program);
-            gl43_ctx->bind_image_texture(0, out_hist, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
-            if (!need_denoise) {
-                gl43_ctx->bind_image_texture(1, godot_tex->tex_id, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
-            } else {
-                gl43_ctx->bind_image_texture(1, rt_work_b, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        std::memcpy(vst.view_mat, vsnap.view_mat, sizeof(vst.view_mat));
+
+        // 2A. G-BUFFER PASS (Pass 0: Opaque/Scissor, Pass 1: Transparent)
+        ensure_gbuffer_size(vst, vsnap.refl_w, vsnap.refl_h);
+        glBindFramebuffer(GL_FRAMEBUFFER, vst.gbuf_fbo);
+        glViewport(0, 0, vsnap.refl_w, vsnap.refl_h);
+        glFrontFace(GL_CW);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearDepth(1.0);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        glUseProgram(gbuf_program);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, tex_pool.get_tex_array());
+        glUniform1i(glGetUniformLocation(gbuf_program, "uTexArray"), 0);
+        glUniformMatrix4fv(glGetUniformLocation(gbuf_program, "uViewProj"), 1, GL_FALSE, vsnap.view_proj_mat);
+        glUniform1i(glGetUniformLocation(gbuf_program, "uRespectCullMode"), respect_material_cull_mode ? 1 : 0);
+        glUniform1i(glGetUniformLocation(gbuf_program, "uAlphaConsideration"), alpha_consideration ? 1 : 0);
+        glUniform1f(glGetUniformLocation(gbuf_program, "uTransparentMinAlpha"), transparent_receiver_min_alpha);
+
+        GLint loc_inst_idx = glGetUniformLocation(gbuf_program, "uInstIdx");
+        GLint loc_mat_off = glGetUniformLocation(gbuf_program, "uMatOffset");
+        GLint loc_skip_refl = glGetUniformLocation(gbuf_program, "uSkipReflection");
+        GLint loc_pass = glGetUniformLocation(gbuf_program, "uPass");
+        GLint loc_flip = glGetUniformLocation(gbuf_program, "uFlipFacing");
+
+        auto draw_gbuf_pass = [&](int pass_idx) {
+            glUniform1i(loc_pass, pass_idx);
+            const std::vector<GL43Raytracer::InstanceEntry> &insts = raytracer.get_instances();
+            for (size_t i = 0; i < insts.size(); i++) {
+                const GL43Raytracer::InstanceEntry &inst = insts[i];
+                if (!inst.draw_in_gbuf) continue;
+                if (!(inst.layer_mask & vsnap.cam_cull_mask)) continue;
+                if (frustum_cull_gbuffer && !GL43EffectHelpers::aabb_in_frustum(inst.world_aabb, vsnap.cam_frustum_planes)) continue;
+                if (pass_idx == 0 && !(inst.user_flags & INST_FLAG_HAS_OPAQUE_CUTOUT)) continue;
+                if (pass_idx == 1 && !(inst.user_flags & INST_FLAG_HAS_TRANSPARENT)) continue;
+
+                uint32_t vao = 0;
+                int32_t vcount = 0;
+                if (!raytracer.get_instance_draw_data(i, vao, vcount)) continue;
+                glUniform1i(loc_inst_idx, (int)i);
+                glUniform1i(loc_mat_off, inst.mat_offset);
+                glUniform1i(loc_skip_refl, (inst.user_flags & INST_FLAG_SKIP_REFLECTION) ? 1 : 0);
+                glUniform1i(loc_flip, inst.flip_facing ? 1 : 0);
+                glBindVertexArray((GLuint)vao);
+                glDrawArrays(GL_TRIANGLES, 0, vcount);
             }
+        };
 
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, cur_tex);
-            glUniform1i(glGetUniformLocation(reconstruct_program, "uRawTex"), 0);
+        draw_gbuf_pass(0);
+        if (alpha_consideration && transparent_receivers && snapshot.has_transparent_gbuf) {
+            draw_gbuf_pass(1);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, in_hist);
-            glUniform1i(glGetUniformLocation(reconstruct_program, "uHistoryTex"), 1);
-
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D, gbuf_normal_rough);
-            glUniform1i(glGetUniformLocation(reconstruct_program, "uGNormalRough"), 2);
-
-            glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_2D, gbuf_depth);
-            glUniform1i(glGetUniformLocation(reconstruct_program, "uGDepth"), 3);
-
-            glUniformMatrix4fv(glGetUniformLocation(reconstruct_program, "uInvViewProj"), 1, GL_FALSE, snapshot.inv_view_proj);
-            glUniformMatrix4fv(glGetUniformLocation(reconstruct_program, "uPrevViewProj"), 1, GL_FALSE, prev_view_proj);
-            glUniform3f(glGetUniformLocation(reconstruct_program, "uCamPos"), snapshot.cam_pos[0], snapshot.cam_pos[1], snapshot.cam_pos[2]);
-            glUniform3f(glGetUniformLocation(reconstruct_program, "uPrevCamPos"), prev_cam_pos[0], prev_cam_pos[1], prev_cam_pos[2]);
-            glUniform1i(glGetUniformLocation(reconstruct_program, "uCheckerboard"), checkerboard_tracing ? 1 : 0);
-            glUniform1i(glGetUniformLocation(reconstruct_program, "uTemporalAccum"), temporal_accumulation ? 1 : 0);
-            glUniform1i(glGetUniformLocation(reconstruct_program, "uHistoryValid"), history_valid ? 1 : 0);
-            glUniform1f(glGetUniformLocation(reconstruct_program, "uTemporalBlend"), temporal_blend);
-            glUniform1i(glGetUniformLocation(reconstruct_program, "uWriteFinal"), need_denoise ? 0 : 1);
-
-            gl43_ctx->dispatch_compute(gx, gy, 1);
-            gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-
-            if (temporal_accumulation) {
-                history_idx = next_hist;
-                history_valid = true;
-                std::memcpy(prev_view_proj, snapshot.view_proj_mat, sizeof(prev_view_proj));
-                std::memcpy(prev_cam_pos, snapshot.cam_pos, sizeof(prev_cam_pos));
-            }
-            cur_tex = out_hist;
+        // 2B. RAY TRACING COMPUTE PASS
+        if (need_post) {
+            ensure_work_textures(vst, vsnap.refl_w, vsnap.refl_h, temporal_accumulation);
         }
 
-        if (need_denoise) {
-            glUseProgram(denoise_program);
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, gbuf_normal_rough);
-            glUniform1i(glGetUniformLocation(denoise_program, "uGNormalRough"), 1);
+        GLuint rt_target_tex = need_post ? vst.rt_work_a : godot_tex->tex_id;
 
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D, gbuf_depth);
-            glUniform1i(glGetUniformLocation(denoise_program, "uGDepth"), 2);
+        glUseProgram(rt_program);
+        gl43_ctx->bind_image_texture(0, rt_target_tex, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        gl43_ctx->bind_image_texture(1, godot_meta_tex->tex_id, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
 
-            glUniformMatrix4fv(glGetUniformLocation(denoise_program, "uInvViewProj"), 1, GL_FALSE, snapshot.inv_view_proj);
-            glUniform3f(glGetUniformLocation(denoise_program, "uCamPos"), snapshot.cam_pos[0], snapshot.cam_pos[1], snapshot.cam_pos[2]);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, vst.gbuf_normal_rough);
+        glUniform1i(glGetUniformLocation(rt_program, "uGNormalRough"), 0);
 
-            for (int p = 0; p < spatial_denoise_passes; p++) {
-                bool is_last = (p + 1 == spatial_denoise_passes);
-                GLuint dst_tex = is_last ? godot_tex->tex_id : ((cur_tex == rt_work_a) ? rt_work_b : rt_work_a);
-                gl43_ctx->bind_image_texture(0, dst_tex, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, vst.gbuf_albedo_metal);
+        glUniform1i(glGetUniformLocation(rt_program, "uGAlbedoMetal"), 1);
+
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, vst.gbuf_depth);
+        glUniform1i(glGetUniformLocation(rt_program, "uGDepth"), 2);
+
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, tex_pool.get_tex_array());
+        glUniform1i(glGetUniformLocation(rt_program, "uTexArray"), 3);
+
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_2D, vst.gbuf_extra);
+        glUniform1i(glGetUniformLocation(rt_program, "uGExtra"), 5);
+
+        glUniform1i(glGetUniformLocation(rt_program, "uPanoramaTex"), 4);
+        glUniform1i(glGetUniformLocation(rt_program, "uUsePanorama"), use_pano);
+        glUniform1i(glGetUniformLocation(rt_program, "uPanoramaToLinear"), pano_to_lin);
+        glUniform1f(glGetUniformLocation(rt_program, "uSkyEnergy"), snapshot.sky_energy);
+        glUniform1f(glGetUniformLocation(rt_program, "uSkyReflectionEnergy"), sky_reflection_energy);
+        glUniformMatrix3fv(glGetUniformLocation(rt_program, "uSkyInvBasis"), 1, GL_FALSE, snapshot.sky_inv_basis);
+
+        glUniformMatrix4fv(glGetUniformLocation(rt_program, "uInvViewProj"), 1, GL_FALSE, vsnap.inv_view_proj);
+        glUniform3f(glGetUniformLocation(rt_program, "uCamPos"), vsnap.cam_pos[0], vsnap.cam_pos[1], vsnap.cam_pos[2]);
+        glUniform3f(glGetUniformLocation(rt_program, "uSkyTop"), snapshot.sky_top[0], snapshot.sky_top[1], snapshot.sky_top[2]);
+        glUniform3f(glGetUniformLocation(rt_program, "uSkyHorizon"), snapshot.sky_horizon[0], snapshot.sky_horizon[1], snapshot.sky_horizon[2]);
+        glUniform3f(glGetUniformLocation(rt_program, "uSkyGroundHorizon"), snapshot.sky_ground_horizon[0], snapshot.sky_ground_horizon[1], snapshot.sky_ground_horizon[2]);
+        glUniform3f(glGetUniformLocation(rt_program, "uSkyGround"), snapshot.sky_ground[0], snapshot.sky_ground[1], snapshot.sky_ground[2]);
+        glUniform1f(glGetUniformLocation(rt_program, "uSkyCurve"), snapshot.sky_curve);
+        glUniform1f(glGetUniformLocation(rt_program, "uGroundCurve"), snapshot.ground_curve);
+        glUniform1f(glGetUniformLocation(rt_program, "uSkyContrib"), snapshot.sky_contrib);
+        glUniform3f(glGetUniformLocation(rt_program, "uAmbientColor"), snapshot.ambient_color[0], snapshot.ambient_color[1], snapshot.ambient_color[2]);
+        glUniform1f(glGetUniformLocation(rt_program, "uAmbientEnergy"), snapshot.ambient_energy);
+        glUniform1f(glGetUniformLocation(rt_program, "uAmbientRadianceBoost"), ambient_radiance_boost);
+        glUniform1f(glGetUniformLocation(rt_program, "uAmbientBounceApprox"), ambient_bounce_approximation);
+        glUniform1i(glGetUniformLocation(rt_program, "uAmbientAOSamples"), ambient_occlusion_samples);
+        glUniform1f(glGetUniformLocation(rt_program, "uAmbientAORadius"), ambient_occlusion_radius);
+        glUniform1f(glGetUniformLocation(rt_program, "uAmbientAOIntensity"), ambient_occlusion_intensity);
+        glUniform3f(glGetUniformLocation(rt_program, "uSkySunDir"), snapshot.sky_sun_dir[0], snapshot.sky_sun_dir[1], snapshot.sky_sun_dir[2]);
+        glUniform3f(glGetUniformLocation(rt_program, "uSkySunColor"), snapshot.sky_sun_color[0], snapshot.sky_sun_color[1], snapshot.sky_sun_color[2]);
+        glUniform1f(glGetUniformLocation(rt_program, "uSkySunAngleMin"), snapshot.sky_sun_angle_min);
+        glUniform1f(glGetUniformLocation(rt_program, "uSkySunAngleMax"), snapshot.sky_sun_angle_max);
+        glUniform1f(glGetUniformLocation(rt_program, "uSkySunCurve"), snapshot.sky_sun_curve);
+        glUniform1f(glGetUniformLocation(rt_program, "uSkySunEnergy"), snapshot.sky_sun_energy);
+
+        glUniform1i(glGetUniformLocation(rt_program, "uHasTLAS"), has_tlas ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uNumLights"), (int)snapshot.lights.size());
+        glUniform1i(glGetUniformLocation(rt_program, "uNumDirLights"), snapshot.num_dir_lights);
+        glUniform1i(glGetUniformLocation(rt_program, "uHasAlphaMaterials"), snapshot.has_alpha_materials ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uMaterialCount"), MAX(1, (int)snapshot.materials.size()));
+        glUniform1i(glGetUniformLocation(rt_program, "uMaxBounces"), max_bounces);
+        glUniform1f(glGetUniformLocation(rt_program, "uMaxRoughness"), max_roughness);
+        glUniform1f(glGetUniformLocation(rt_program, "uRoughnessFadeRange"), roughness_fade_range);
+        glUniform1f(glGetUniformLocation(rt_program, "uLodBias"), lod_bias);
+        glUniform1f(glGetUniformLocation(rt_program, "uDistLodStrength"), distance_lod_strength);
+        glUniform1f(glGetUniformLocation(rt_program, "uShadowMaxDist"), eff_shadow_dist);
+        glUniform1i(glGetUniformLocation(rt_program, "uShadowBounces"), trace_shadows ? shadow_bounces : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uPbrTexBounces"), pbr_texture_bounces);
+        glUniform1i(glGetUniformLocation(rt_program, "uBounceLocalLights"), bounce_local_lights ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uNormalMapsInBounces"), normal_maps_in_bounces ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uRespectCullMode"), respect_material_cull_mode ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uEnvFallback"), final_bounce_env_fallback ? 1 : 0);
+        glUniform1f(glGetUniformLocation(rt_program, "uMaxRayDistance"), eff_ray_dist);
+        glUniform1f(glGetUniformLocation(rt_program, "uBounceDistFalloff"), bounce_distance_falloff);
+        glUniform1f(glGetUniformLocation(rt_program, "uBounceThroughputCutoff"), bounce_throughput_threshold);
+        glUniform1f(glGetUniformLocation(rt_program, "uRayBias"), ray_origin_bias);
+        glUniform1f(glGetUniformLocation(rt_program, "uShadowBias"), shadow_ray_bias);
+        glUniform1i(glGetUniformLocation(rt_program, "uSamplesPerPixel"), ray_samples_per_pixel);
+        glUniform1f(glGetUniformLocation(rt_program, "uGlossySpread"), glossy_roughness_spread);
+        glUniform1i(glGetUniformLocation(rt_program, "uAllowStochastic"), allow_stochastic ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uTemporalAccum"), temporal_accumulation ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uCheckerboard"), checkerboard_tracing ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uFrameIdx"), (int)(frame_counter & 0x7FFFFFFF));
+        glUniform1i(glGetUniformLocation(rt_program, "uAlphaConsideration"), alpha_consideration ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uAlphaRayTransparency"), alpha_ray_transparency ? 1 : 0);
+        glUniform1i(glGetUniformLocation(rt_program, "uAlphaMaxSteps"), alpha_max_steps);
+        glUniform1i(glGetUniformLocation(rt_program, "uAlphaShadowTransmission"), alpha_shadow_transmission ? 1 : 0);
+
+        GLuint gx = (GLuint)((vsnap.refl_w + 7) / 8);
+        GLuint gy = (GLuint)((vsnap.refl_h + 7) / 8);
+        gl43_ctx->dispatch_compute(gx, gy, 1);
+        gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+
+        // 2C. CHECKERBOARD / TEMPORAL RECONSTRUCTION + SPATIAL DENOISE
+        if (need_post) {
+            GLuint cur_tex = vst.rt_work_a;
+
+            if (need_reconstruct) {
+                int next_hist = 1 - vst.history_idx;
+                GLuint out_hist = temporal_accumulation ? vst.rt_history_tex[next_hist] : vst.rt_work_b;
+                GLuint in_hist = (temporal_accumulation && vst.history_valid) ? vst.rt_history_tex[vst.history_idx] : dummy_white_tex;
+
+                glUseProgram(reconstruct_program);
+                gl43_ctx->bind_image_texture(0, out_hist, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                if (!need_denoise) {
+                    gl43_ctx->bind_image_texture(1, godot_tex->tex_id, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                } else {
+                    gl43_ctx->bind_image_texture(1, vst.rt_work_b, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                }
 
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, cur_tex);
-                glUniform1i(glGetUniformLocation(denoise_program, "uSrcTex"), 0);
-                glUniform1i(glGetUniformLocation(denoise_program, "uStepSize"), 1 << p);
+                glUniform1i(glGetUniformLocation(reconstruct_program, "uRawTex"), 0);
+
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, in_hist);
+                glUniform1i(glGetUniformLocation(reconstruct_program, "uHistoryTex"), 1);
+
+                glActiveTexture(GL_TEXTURE2);
+                glBindTexture(GL_TEXTURE_2D, vst.gbuf_normal_rough);
+                glUniform1i(glGetUniformLocation(reconstruct_program, "uGNormalRough"), 2);
+
+                glActiveTexture(GL_TEXTURE3);
+                glBindTexture(GL_TEXTURE_2D, vst.gbuf_depth);
+                glUniform1i(glGetUniformLocation(reconstruct_program, "uGDepth"), 3);
+
+                glUniformMatrix4fv(glGetUniformLocation(reconstruct_program, "uInvViewProj"), 1, GL_FALSE, vsnap.inv_view_proj);
+                glUniformMatrix4fv(glGetUniformLocation(reconstruct_program, "uPrevViewProj"), 1, GL_FALSE, vst.prev_view_proj);
+                glUniform3f(glGetUniformLocation(reconstruct_program, "uCamPos"), vsnap.cam_pos[0], vsnap.cam_pos[1], vsnap.cam_pos[2]);
+                glUniform3f(glGetUniformLocation(reconstruct_program, "uPrevCamPos"), vst.prev_cam_pos[0], vst.prev_cam_pos[1], vst.prev_cam_pos[2]);
+                glUniform1i(glGetUniformLocation(reconstruct_program, "uCheckerboard"), checkerboard_tracing ? 1 : 0);
+                glUniform1i(glGetUniformLocation(reconstruct_program, "uTemporalAccum"), temporal_accumulation ? 1 : 0);
+                glUniform1i(glGetUniformLocation(reconstruct_program, "uHistoryValid"), vst.history_valid ? 1 : 0);
+                glUniform1f(glGetUniformLocation(reconstruct_program, "uTemporalBlend"), temporal_blend);
+                glUniform1i(glGetUniformLocation(reconstruct_program, "uWriteFinal"), need_denoise ? 0 : 1);
 
                 gl43_ctx->dispatch_compute(gx, gy, 1);
                 gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-                cur_tex = dst_tex;
+
+                if (temporal_accumulation) {
+                    vst.history_idx = next_hist;
+                    vst.history_valid = true;
+                    std::memcpy(vst.prev_view_proj, vsnap.view_proj_mat, sizeof(vst.prev_view_proj));
+                    std::memcpy(vst.prev_cam_pos, vsnap.cam_pos, sizeof(vst.prev_cam_pos));
+                }
+                cur_tex = out_hist;
+            }
+
+            if (need_denoise) {
+                glUseProgram(denoise_program);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, vst.gbuf_normal_rough);
+                glUniform1i(glGetUniformLocation(denoise_program, "uGNormalRough"), 1);
+
+                glActiveTexture(GL_TEXTURE2);
+                glBindTexture(GL_TEXTURE_2D, vst.gbuf_depth);
+                glUniform1i(glGetUniformLocation(denoise_program, "uGDepth"), 2);
+
+                glUniformMatrix4fv(glGetUniformLocation(denoise_program, "uInvViewProj"), 1, GL_FALSE, vsnap.inv_view_proj);
+                glUniform3f(glGetUniformLocation(denoise_program, "uCamPos"), vsnap.cam_pos[0], vsnap.cam_pos[1], vsnap.cam_pos[2]);
+
+                for (int p = 0; p < spatial_denoise_passes; p++) {
+                    bool is_last = (p + 1 == spatial_denoise_passes);
+                    GLuint dst_tex = is_last ? godot_tex->tex_id : ((cur_tex == vst.rt_work_a) ? vst.rt_work_b : vst.rt_work_a);
+                    gl43_ctx->bind_image_texture(0, dst_tex, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+
+                    glActiveTexture(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D, cur_tex);
+                    glUniform1i(glGetUniformLocation(denoise_program, "uSrcTex"), 0);
+                    glUniform1i(glGetUniformLocation(denoise_program, "uStepSize"), 1 << p);
+
+                    gl43_ctx->dispatch_compute(gx, gy, 1);
+                    gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+                    cur_tex = dst_tex;
+                }
             }
         }
-    }
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, godot_tex->tex_id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, godot_tex->tex_id);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-    if (snapshot.viewport_w > 1 || snapshot.viewport_h > 1) {
-        GLint mip1_w = 0;
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 1, GL_TEXTURE_WIDTH, &mip1_w);
-        if (mip1_w <= 0) {
-            glGenerateMipmap(GL_TEXTURE_2D);
-        }
-        if (mipmap_program != 0) {
-            glUseProgram(mipmap_program);
-            glUniform1i(glGetUniformLocation(mipmap_program, "uSrcTex"), 0);
-            GLint loc_src_lvl = glGetUniformLocation(mipmap_program, "uSrcLevel");
-
-            int lw = snapshot.viewport_w;
-            int lh = snapshot.viewport_h;
-            int level = 0;
-            while (lw > 1 || lh > 1) {
-                int nw = MAX(1, lw >> 1);
-                int nh = MAX(1, lh >> 1);
-                gl43_ctx->bind_image_texture(0, godot_tex->tex_id, level + 1, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
-                glUniform1i(loc_src_lvl, level);
-                gl43_ctx->dispatch_compute((GLuint)((nw + 7) / 8), (GLuint)((nh + 7) / 8), 1);
-                gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-                lw = nw;
-                lh = nh;
-                level++;
+        if (vsnap.refl_w > 1 || vsnap.refl_h > 1) {
+            GLint mip1_w = 0;
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 1, GL_TEXTURE_WIDTH, &mip1_w);
+            if (mip1_w <= 0) {
+                glGenerateMipmap(GL_TEXTURE_2D);
             }
-        } else {
-            glGenerateMipmap(GL_TEXTURE_2D);
-        }
-    }
-    glBindTexture(GL_TEXTURE_2D, 0);
+            if (mipmap_program != 0) {
+                glUseProgram(mipmap_program);
+                glUniform1i(glGetUniformLocation(mipmap_program, "uSrcTex"), 0);
+                GLint loc_src_lvl = glGetUniformLocation(mipmap_program, "uSrcLevel");
 
+                int lw = vsnap.refl_w;
+                int lh = vsnap.refl_h;
+                int level = 0;
+                while (lw > 1 || lh > 1) {
+                    int nw = MAX(1, lw >> 1);
+                    int nh = MAX(1, lh >> 1);
+                    gl43_ctx->bind_image_texture(0, godot_tex->tex_id, level + 1, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                    glUniform1i(loc_src_lvl, level);
+                    gl43_ctx->dispatch_compute((GLuint)((nw + 7) / 8), (GLuint)((nh + 7) / 8), 1);
+                    gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+                    lw = nw;
+                    lh = nh;
+                    level++;
+                }
+            } else {
+                glGenerateMipmap(GL_TEXTURE_2D);
+            }
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        vst.has_rendered = true;
+    }
+
+    gl43_ctx->bind_image_texture(0, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+    gl43_ctx->bind_image_texture(1, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
     for (int i = 0; i < 8; i++) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)i, 0);
     }
@@ -4374,4 +4656,5 @@ void RTReflections::_on_frame_pre_draw() {
     glBindVertexArray(0);
     glUseProgram(0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    frame_fence = gl43_ctx->create_fence();
 }

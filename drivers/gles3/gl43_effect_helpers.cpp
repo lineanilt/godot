@@ -70,6 +70,12 @@ static uint32_t s_scratch_tex = 0;
 static int s_scratch_w = 0;
 static int s_scratch_h = 0;
 
+static Mutex s_rt_init_mutex;
+static std::vector<void *> s_rt_init_queue;
+static uint64_t s_rt_init_frame_id = 1;
+static uint64_t s_rt_init_last_claimed_frame = 0;
+static uint64_t s_rt_init_owner_last_seen_frame = 0;
+
 static const char *GL43_FULLSCREEN_VERT_GLSL = R"GLSL(
 #version 430 core
 out vec2 vUv;
@@ -232,53 +238,11 @@ uint32_t compile_shader(uint32_t p_type, const char *p_src, const char *p_tag) {
 }
 
 uint32_t link_vf_program(const char *p_vs_src, const char *p_fs_src, const char *p_tag, const char *p_label) {
-	GLuint vs = compile_shader(GL_VERTEX_SHADER, p_vs_src, p_tag);
-	GLuint fs = compile_shader(GL_FRAGMENT_SHADER, p_fs_src, p_tag);
-	if (!vs || !fs) {
-		if (vs) glDeleteShader(vs);
-		if (fs) glDeleteShader(fs);
-		return 0;
-	}
-	GLuint p = glCreateProgram();
-	glAttachShader(p, vs);
-	glAttachShader(p, fs);
-	glLinkProgram(p);
-	glDeleteShader(vs);
-	glDeleteShader(fs);
-	GLint ok = 0;
-	glGetProgramiv(p, GL_LINK_STATUS, &ok);
-	if (!ok) {
-		char log[2048];
-		glGetProgramInfoLog(p, sizeof(log), nullptr, log);
-		ERR_PRINT(String(p_tag) + " " + p_label + " link error:\n" + log);
-		glDeleteProgram(p);
-		return 0;
-	}
-	return (uint32_t)p;
+	return SharedGL43Context::get_singleton()->link_vf_program_cached(p_vs_src, p_fs_src, p_tag, p_label);
 }
 
 uint32_t link_compute_program(const char *p_cs_src, const char *p_tag, const char *p_label) {
-#ifndef GL_COMPUTE_SHADER
-#define GL_COMPUTE_SHADER 0x91B9
-#endif
-	GLuint cs = compile_shader(GL_COMPUTE_SHADER, p_cs_src, p_tag);
-	if (!cs) {
-		return 0;
-	}
-	GLuint p = glCreateProgram();
-	glAttachShader(p, cs);
-	glLinkProgram(p);
-	glDeleteShader(cs);
-	GLint ok = 0;
-	glGetProgramiv(p, GL_LINK_STATUS, &ok);
-	if (!ok) {
-		char log[2048];
-		glGetProgramInfoLog(p, sizeof(log), nullptr, log);
-		ERR_PRINT(String(p_tag) + " " + p_label + " link error:\n" + log);
-		glDeleteProgram(p);
-		return 0;
-	}
-	return (uint32_t)p;
+	return SharedGL43Context::get_singleton()->link_compute_program_cached(p_cs_src, p_tag, p_label);
 }
 
 void upload_ssbo(uint32_t p_buf, const void *p_data, size_t p_bytes, size_t p_dummy_size, uint32_t p_usage) {
@@ -636,10 +600,69 @@ uint32_t copy_scene_color_to_scratch(const SceneHookContext &p_ctx) {
 	return s_scratch_tex;
 }
 
+void begin_rt_shader_init_frame() {
+	MutexLock lock(s_rt_init_mutex);
+	s_rt_init_frame_id++;
+	if (!s_rt_init_queue.empty() && (s_rt_init_frame_id - s_rt_init_owner_last_seen_frame) > 2ULL) {
+		s_rt_init_queue.erase(s_rt_init_queue.begin());
+		s_rt_init_owner_last_seen_frame = s_rt_init_frame_id;
+	}
+}
+
+bool acquire_rt_shader_init_slot(void *p_owner) {
+	if (!p_owner) {
+		return false;
+	}
+	MutexLock lock(s_rt_init_mutex);
+	bool found = false;
+	for (size_t i = 0; i < s_rt_init_queue.size(); i++) {
+		if (s_rt_init_queue[i] == p_owner) {
+			found = true;
+			break;
+		}
+	}
+	if (!found) {
+		s_rt_init_queue.push_back(p_owner);
+		if (s_rt_init_queue.size() == 1) {
+			s_rt_init_owner_last_seen_frame = s_rt_init_frame_id;
+		}
+	}
+	if (s_rt_init_queue.empty() || s_rt_init_queue[0] != p_owner) {
+		return false;
+	}
+	s_rt_init_owner_last_seen_frame = s_rt_init_frame_id;
+	if (s_rt_init_last_claimed_frame == s_rt_init_frame_id) {
+		return false;
+	}
+	s_rt_init_last_claimed_frame = s_rt_init_frame_id;
+	return true;
+}
+
+void release_rt_shader_init_owner(void *p_owner) {
+	if (!p_owner) {
+		return;
+	}
+	MutexLock lock(s_rt_init_mutex);
+	for (size_t i = 0; i < s_rt_init_queue.size();) {
+		if (s_rt_init_queue[i] == p_owner) {
+			s_rt_init_queue.erase(s_rt_init_queue.begin() + (ptrdiff_t)i);
+			if (i == 0 && !s_rt_init_queue.empty()) {
+				s_rt_init_owner_last_seen_frame = s_rt_init_frame_id;
+			}
+		} else {
+			i++;
+		}
+	}
+}
+
 void shutdown_scene_hooks() {
 	{
 		MutexLock lock(s_scene_hook_mutex);
 		s_scene_hooks.clear();
+	}
+	{
+		MutexLock lock(s_rt_init_mutex);
+		s_rt_init_queue.clear();
 	}
 	SharedGL43Context *ctx = SharedGL43Context::get_singleton();
 	if (!ctx || !ctx->is_available()) {

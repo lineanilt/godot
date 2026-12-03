@@ -123,6 +123,7 @@ private:
 		int work_w = 0;
 		int work_h = 0;
 
+		bool has_rendered = false;
 		bool history_valid = false;
 		int history_idx = 0;
 		float prev_view_proj[16] = {};
@@ -172,17 +173,17 @@ private:
 	// Resolution & Denoising
 	float resolution_scale = 0.5f;
 	bool bilateral_upsample = true;
-	bool checkerboard_tracing = false;
+	bool checkerboard_tracing = true;
 	bool temporal_accumulation = true;
-	float temporal_blend = 0.12f;
+	float temporal_blend = 0.10f;
 	bool temporal_noise = true;
-	int spatial_denoise_passes = 3;
-	float firefly_clamp = 10.0f;
+	int spatial_denoise_passes = 2;
+	float firefly_clamp = 6.0f;
 
 	// Tracing & Bounces
-	int rays_per_pixel = 2;
-	int max_bounces = 2;
-	float max_ray_distance = 60.0f;
+	int rays_per_pixel = 1;
+	int max_bounces = 1;
+	float max_ray_distance = 45.0f;
 	float bounce_distance_falloff = 0.75f;
 	float bounce_energy_boost = 1.0f;
 	float bounce_throughput_threshold = 0.02f;
@@ -207,10 +208,10 @@ private:
 	bool volume_enabled = true;
 	Vector3 volume_extents = Vector3(24.0f, 12.0f, 24.0f);
 	Vector3 volume_resolution = Vector3(24, 12, 24);
-	int volume_rays_per_voxel = 6;
-	float volume_ray_distance = 40.0f;
-	float volume_feedback = 0.65f;
-	int volume_update_interval = 2;
+	int volume_rays_per_voxel = 4;
+	float volume_ray_distance = 35.0f;
+	float volume_feedback = 0.75f;
+	int volume_update_interval = 1;
 
 	// Material Alpha
 	bool alpha_consideration = true;
@@ -230,22 +231,22 @@ private:
 
 	// Shadows
 	bool trace_shadows = true;
-	int shadow_bounces = 2;
-	float shadow_max_distance = 80.0f;
+	int shadow_bounces = 1;
+	float shadow_max_distance = 60.0f;
 	float shadow_ray_bias = 0.005f;
 
 	// Scalability & Culling
 	int update_interval = 1;
-	int blas_builds_per_frame = 0;
+	int blas_builds_per_frame = 4;
 	int max_tlas_instances = 0;
 	bool frustum_cull_gbuffer = true;
 	TextureResolution texture_array_resolution = TEX_RES_256;
 	int max_texture_layers = 64;
 	float texture_lod_bias = 0.5f;
 	float distance_lod_strength = 1.0f;
-	float mesh_cull_distance = 45.0f;
-	float mesh_cull_min_angle = 0.012f;
-	float light_cull_distance = 120.0f;
+	float mesh_cull_distance = 35.0f;
+	float mesh_cull_min_angle = 0.015f;
+	float light_cull_distance = 90.0f;
 
 	// Debug
 	DebugMode debug_mode = DEBUG_NONE;
@@ -268,6 +269,9 @@ private:
 	uint64_t frame_counter = 0;
 	uint64_t process_frame_counter = 0;
 	uint64_t volume_frame_counter = 0;
+	uint64_t vp_rr_index = 0;
+	uint32_t vol_slice_offset = 0;
+	void *frame_fence = nullptr;
 	uint64_t last_sky_sh_hash = 0;
 	bool sky_sh_dirty = true;
 	bool bvh_dirty = true;
@@ -277,8 +281,9 @@ private:
 	int alloc_vol_z = 0;
 
 	// OpenGL 4.3 Resources
-	bool gl_attempted = false;
+	bool gl_failed = false;
 	bool gl_ready = false;
+	int gl_init_step = 0;
 	Thread::ID gl_thread_id = 0;
 
 	uint32_t gbuf_program = 0;

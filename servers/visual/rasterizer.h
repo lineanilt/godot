@@ -41,6 +41,8 @@ class RasterizerScene {
 public:
 	/* SHADOW ATLAS API */
 
+	virtual bool is_rt_shadows_active() const { return false; }
+
 	virtual RID shadow_atlas_create() = 0;
 	virtual void shadow_atlas_set_size(RID p_atlas, int p_size, bool p_16_bits = true) = 0;
 	virtual void shadow_atlas_set_quadrant_subdivision(RID p_atlas, int p_quadrant, int p_subdivision) = 0;

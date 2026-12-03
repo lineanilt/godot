@@ -26,6 +26,30 @@
 		</member>
 		<member name="density" type="float" setter="set_density" getter="get_density" default="0.02">
 		</member>
+		<member name="dust_motes_ambient_affect" type="float" setter="set_dust_motes_ambient_affect" getter="get_dust_motes_ambient_affect" default="0.02">
+		</member>
+		<member name="dust_motes_anisotropy" type="float" setter="set_dust_motes_anisotropy" getter="get_dust_motes_anisotropy" default="0.7">
+		</member>
+		<member name="dust_motes_brightness" type="float" setter="set_dust_motes_brightness" getter="get_dust_motes_brightness" default="1.5">
+		</member>
+		<member name="dust_motes_color" type="Color" setter="set_dust_motes_color" getter="get_dust_motes_color" default="Color( 1, 0.98, 0.94, 1 )">
+		</member>
+		<member name="dust_motes_count" type="int" setter="set_dust_motes_count" getter="get_dust_motes_count" default="3000">
+		</member>
+		<member name="dust_motes_distance_fade" type="float" setter="set_dust_motes_distance_fade" getter="get_dust_motes_distance_fade" default="0.25">
+		</member>
+		<member name="dust_motes_enabled" type="bool" setter="set_dust_motes_enabled" getter="is_dust_motes_enabled" default="false">
+		</member>
+		<member name="dust_motes_follow_fog_density" type="float" setter="set_dust_motes_follow_fog_density" getter="get_dust_motes_follow_fog_density" default="0.0">
+		</member>
+		<member name="dust_motes_max_distance" type="float" setter="set_dust_motes_max_distance" getter="get_dust_motes_max_distance" default="30.0">
+		</member>
+		<member name="dust_motes_size" type="float" setter="set_dust_motes_size" getter="get_dust_motes_size" default="0.015">
+		</member>
+		<member name="dust_motes_swirl_amplitude" type="float" setter="set_dust_motes_swirl_amplitude" getter="get_dust_motes_swirl_amplitude" default="0.35">
+		</member>
+		<member name="dust_motes_swirl_speed" type="float" setter="set_dust_motes_swirl_speed" getter="get_dust_motes_swirl_speed" default="0.8">
+		</member>
 		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
 		</member>
 		<member name="light_fog_ratio" type="float" setter="set_light_fog_ratio" getter="get_light_fog_ratio" default="0.0">

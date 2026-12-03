@@ -2743,12 +2743,46 @@ VisualServer::VisualServer() {
 
 	GLOBAL_DEF("rendering/quality/shadows/filter_mode", 1);
 	GLOBAL_DEF("rendering/quality/shadows/filter_mode.mobile", 0);
-	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/shadows/filter_mode", PropertyInfo(Variant::INT, "rendering/quality/shadows/filter_mode", PROPERTY_HINT_ENUM, "Disabled (Fastest),PCF5 (Fast),PCF13 (Average),PCF25 (Slow)"));
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/shadows/filter_mode", PropertyInfo(Variant::INT, "rendering/quality/shadows/filter_mode", PROPERTY_HINT_ENUM, "Disabled (Fastest),PCF5 (Fast),PCF13 (Average),PCF25 (Slow),PCSS (Slowest)"));
 	GLOBAL_DEF("rendering/quality/shadows/use_dithering", false);
 	GLOBAL_DEF("rendering/quality/shadows/dither_mode", 0);
 
 	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/shadows/dither_mode", PropertyInfo(Variant::INT, "rendering/quality/shadows/dither_mode", PROPERTY_HINT_ENUM, "IGN,Bayer Matrix (16x),R2,White Noise,Something stupid"));
 	GLOBAL_DEF("rendering/quality/shadows/temporal_dither", false);
+
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/enabled", false);
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/editor_preview", true);
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/resolution_scale", 1.0f);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/resolution_scale", PropertyInfo(Variant::REAL, "rendering/quality/ray_traced_shadows/resolution_scale", PROPERTY_HINT_RANGE, "0.25,1.0,0.05"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/samples_per_pixel", 1);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/samples_per_pixel", PropertyInfo(Variant::INT, "rendering/quality/ray_traced_shadows/samples_per_pixel", PROPERTY_HINT_RANGE, "1,8,1"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/soft_shadow_scale", 1.0f);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/soft_shadow_scale", PropertyInfo(Variant::REAL, "rendering/quality/ray_traced_shadows/soft_shadow_scale", PROPERTY_HINT_RANGE, "0.0,4.0,0.05"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/temporal_accumulation", true);
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/temporal_blend", 0.18f);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/temporal_blend", PropertyInfo(Variant::REAL, "rendering/quality/ray_traced_shadows/temporal_blend", PROPERTY_HINT_RANGE, "0.02,1.0,0.02"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/spatial_denoise_passes", 2);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/spatial_denoise_passes", PropertyInfo(Variant::INT, "rendering/quality/ray_traced_shadows/spatial_denoise_passes", PROPERTY_HINT_RANGE, "0,5,1"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/alpha_shadow_transmission", true);
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/respect_material_cull_mode", true);
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/normal_bias", 0.005f);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/normal_bias", PropertyInfo(Variant::REAL, "rendering/quality/ray_traced_shadows/normal_bias", PROPERTY_HINT_RANGE, "0.0005,0.05,0.0005"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/ray_bias", 0.005f);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/ray_bias", PropertyInfo(Variant::REAL, "rendering/quality/ray_traced_shadows/ray_bias", PROPERTY_HINT_RANGE, "0.0005,0.05,0.0005"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/max_local_lights", 16);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/max_local_lights", PropertyInfo(Variant::INT, "rendering/quality/ray_traced_shadows/max_local_lights", PROPERTY_HINT_ENUM, "4:4,8:8,12:12,16:16,24:24,32:32"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/mesh_cull_distance", 80.0f);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/mesh_cull_distance", PropertyInfo(Variant::REAL, "rendering/quality/ray_traced_shadows/mesh_cull_distance", PROPERTY_HINT_RANGE, "5.0,500.0,5.0"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/mesh_cull_min_angle", 0.008f);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/mesh_cull_min_angle", PropertyInfo(Variant::REAL, "rendering/quality/ray_traced_shadows/mesh_cull_min_angle", PROPERTY_HINT_RANGE, "0.0,0.1,0.002"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/max_tlas_instances", 0);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/max_tlas_instances", PropertyInfo(Variant::INT, "rendering/quality/ray_traced_shadows/max_tlas_instances", PROPERTY_HINT_RANGE, "0,8192,16"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/blas_builds_per_frame", 0);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/blas_builds_per_frame", PropertyInfo(Variant::INT, "rendering/quality/ray_traced_shadows/blas_builds_per_frame", PROPERTY_HINT_RANGE, "0,64,1"));
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/skinned_meshes", true);
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/mesh_simplification", false);
+	GLOBAL_DEF("rendering/quality/ray_traced_shadows/mesh_simplification_ratio", 0.5f);
+	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/ray_traced_shadows/mesh_simplification_ratio", PropertyInfo(Variant::REAL, "rendering/quality/ray_traced_shadows/mesh_simplification_ratio", PROPERTY_HINT_RANGE, "0.1,1.0,0.05"));
 
 	GLOBAL_DEF("rendering/quality/light_projectors/max_projector_lights", 64);
 	ProjectSettings::get_singleton()->set_custom_property_info("rendering/quality/light_projectors/max_projector_lights", PropertyInfo(Variant::INT, "rendering/quality/light_projectors/max_projector_lights", PROPERTY_HINT_RANGE, "1,512,1"));

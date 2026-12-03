@@ -142,12 +142,12 @@ inline bool is_point_in_triangle(const Vector3 &p_point, const Vector3 p_vertice
 	lambda[2] = p_vertices[0].cross(p_vertices[1]).dot(p_point) / det;
 
 	// Point is in the plane if all lambdas sum to 1.
-	if (!Math::is_equal_approx(lambda[0] + lambda[1] + lambda[2], 1)) {
+	if (!Math::is_equal_approx(lambda[0] + lambda[1] + lambda[2], (real_t)1.0)) {
 		return false;
 	}
 
-	// Point is inside the triangle if all lambdas are positive.
-	if (lambda[0] < 0 || lambda[1] < 0 || lambda[2] < 0) {
+	// Point is inside the triangle if all lambdas are non-negative (with epsilon tolerance on edges).
+	if (lambda[0] < -CMP_EPSILON || lambda[1] < -CMP_EPSILON || lambda[2] < -CMP_EPSILON) {
 		return false;
 	}
 
@@ -159,7 +159,7 @@ inline static bool is_triangle_degenerate(const Vector2 p_vertices[3], real_t p_
 			p_vertices[0].y * p_vertices[2].x - p_vertices[0].y * p_vertices[1].x +
 			p_vertices[1].x * p_vertices[2].y - p_vertices[1].y * p_vertices[2].x;
 
-	return det < p_vertex_snap2;
+	return Math::abs(det) < p_vertex_snap2;
 }
 
 inline static bool are_segements_parallel(const Vector2 p_segment1_points[2], const Vector2 p_segment2_points[2], float p_vertex_snap2) {
@@ -281,11 +281,122 @@ void CSGBrush::copy_from(const CSGBrush &p_brush, const Transform &p_xform) {
 // CSGBrushOperation
 
 void CSGBrushOperation::merge_brushes(Operation p_operation, const CSGBrush &p_brush_a, const CSGBrush &p_brush_b, CSGBrush &r_merged_brush, float p_vertex_snap) {
-	// Check for face collisions and add necessary faces.
-	Build2DFaceCollection build2DFaceCollection;
+	auto copy_single_brush = [&](const CSGBrush &p_src) {
+		r_merged_brush.faces = p_src.faces;
+		r_merged_brush.materials = p_src.materials;
+	};
+
+	if (p_brush_a.faces.empty() || p_brush_b.faces.empty()) {
+		switch (p_operation) {
+			case OPERATION_UNION: {
+				copy_single_brush(p_brush_a.faces.empty() ? p_brush_b : p_brush_a);
+			} break;
+			case OPERATION_INTERSECTION: {
+				r_merged_brush.faces.clear();
+				r_merged_brush.materials.clear();
+			} break;
+			case OPERATION_SUBTRACTION: {
+				if (p_brush_a.faces.empty()) {
+					r_merged_brush.faces.clear();
+					r_merged_brush.materials.clear();
+				} else {
+					copy_single_brush(p_brush_a);
+				}
+			} break;
+		}
+		return;
+	}
+
+	AABB aabb_a = p_brush_a.faces[0].aabb;
+	for (int i = 1; i < p_brush_a.faces.size(); i++) {
+		aabb_a.merge_with(p_brush_a.faces[i].aabb);
+	}
+	AABB aabb_b = p_brush_b.faces[0].aabb;
+	for (int i = 1; i < p_brush_b.faces.size(); i++) {
+		aabb_b.merge_with(p_brush_b.faces[i].aabb);
+	}
+
+	AABB grown_a = aabb_a;
+	grown_a.grow_by(p_vertex_snap);
+	AABB grown_b = aabb_b;
+	grown_b.grow_by(p_vertex_snap);
+
+	// Fast path for disjoint brushes: zero splitting and zero BVH raycasting.
+	if (!grown_a.intersects_inclusive(grown_b)) {
+		switch (p_operation) {
+			case OPERATION_UNION: {
+				int count_a = p_brush_a.faces.size();
+				int count_b = p_brush_b.faces.size();
+				r_merged_brush.faces.resize(count_a + count_b);
+
+				Map<Ref<Material>, int> mat_map;
+				for (int i = 0; i < p_brush_a.materials.size(); i++) {
+					mat_map[p_brush_a.materials[i]] = i;
+				}
+				Vector<int> b_mat_remap;
+				b_mat_remap.resize(p_brush_b.materials.size());
+				int next_mat_idx = p_brush_a.materials.size();
+				for (int i = 0; i < p_brush_b.materials.size(); i++) {
+					const Ref<Material> &m = p_brush_b.materials[i];
+					if (mat_map.has(m)) {
+						b_mat_remap.write[i] = mat_map[m];
+					} else {
+						mat_map[m] = next_mat_idx;
+						b_mat_remap.write[i] = next_mat_idx;
+						next_mat_idx++;
+					}
+				}
+
+				r_merged_brush.materials.resize(next_mat_idx);
+				for (const Map<Ref<Material>, int>::Element *E = mat_map.front(); E; E = E->next()) {
+					r_merged_brush.materials.write[E->get()] = E->key();
+				}
+
+				for (int i = 0; i < count_a; i++) {
+					r_merged_brush.faces.write[i] = p_brush_a.faces[i];
+				}
+				for (int i = 0; i < count_b; i++) {
+					CSGBrush::Face f = p_brush_b.faces[i];
+					if (f.material >= 0 && f.material < b_mat_remap.size()) {
+						f.material = b_mat_remap[f.material];
+					}
+					r_merged_brush.faces.write[count_a + i] = f;
+				}
+			} break;
+			case OPERATION_INTERSECTION: {
+				r_merged_brush.faces.clear();
+				r_merged_brush.materials.clear();
+			} break;
+			case OPERATION_SUBTRACTION: {
+				copy_single_brush(p_brush_a);
+			} break;
+		}
+		return;
+	}
+
+	AABB overlap_aabb = grown_a.intersection(grown_b);
+	LocalVector<int> overlap_faces_a;
+	LocalVector<int> overlap_faces_b;
 	for (int i = 0; i < p_brush_a.faces.size(); i++) {
-		for (int j = 0; j < p_brush_b.faces.size(); j++) {
-			if (p_brush_a.faces[i].aabb.intersects_inclusive(p_brush_b.faces[j].aabb)) {
+		if (p_brush_a.faces[i].aabb.intersects_inclusive(overlap_aabb)) {
+			overlap_faces_a.push_back(i);
+		}
+	}
+	for (int j = 0; j < p_brush_b.faces.size(); j++) {
+		if (p_brush_b.faces[j].aabb.intersects_inclusive(overlap_aabb)) {
+			overlap_faces_b.push_back(j);
+		}
+	}
+
+	// Check for face collisions only within the overlap region.
+	Build2DFaceCollection build2DFaceCollection;
+	for (uint32_t ia = 0; ia < overlap_faces_a.size(); ia++) {
+		int i = overlap_faces_a[ia];
+		AABB fa_grown = p_brush_a.faces[i].aabb;
+		fa_grown.grow_by(p_vertex_snap);
+		for (uint32_t jb = 0; jb < overlap_faces_b.size(); jb++) {
+			int j = overlap_faces_b[jb];
+			if (fa_grown.intersects_inclusive(p_brush_b.faces[j].aabb)) {
 				update_faces(p_brush_a, i, p_brush_b, j, build2DFaceCollection, p_vertex_snap);
 			}
 		}
@@ -526,12 +637,12 @@ int CSGBrushOperation::MeshMerge::_create_bvh(FaceBVH *facebvhptr, FaceBVH **fac
 	return index;
 }
 
-void CSGBrushOperation::MeshMerge::_add_distance(List<real_t> &r_intersectionsA, List<real_t> &r_intersectionsB, bool p_from_B, real_t p_distance) const {
-	List<real_t> &intersections = p_from_B ? r_intersectionsB : r_intersectionsA;
+void CSGBrushOperation::MeshMerge::_add_distance(LocalVector<real_t> &r_intersectionsA, LocalVector<real_t> &r_intersectionsB, bool p_from_B, real_t p_distance) const {
+	LocalVector<real_t> &intersections = p_from_B ? r_intersectionsB : r_intersectionsA;
 
 	// Check if distance exists.
-	for (const List<real_t>::Element *E = intersections.front(); E; E = E->next()) {
-		if (Math::is_equal_approx(**E, p_distance)) {
+	for (uint32_t i = 0; i < intersections.size(); i++) {
+		if (Math::is_equal_approx(intersections[i], p_distance)) {
 			return;
 		}
 	}
@@ -561,8 +672,8 @@ bool CSGBrushOperation::MeshMerge::_bvh_inside(FaceBVH *facebvhptr, int p_max_de
 		VISITED_BIT_MASK = ~NODE_IDX_MASK
 	};
 
-	List<real_t> intersectionsA;
-	List<real_t> intersectionsB;
+	LocalVector<real_t> intersectionsA;
+	LocalVector<real_t> intersectionsB;
 
 	int level = 0;
 	int pos = p_bvh_first;
@@ -585,19 +696,24 @@ bool CSGBrushOperation::MeshMerge::_bvh_inside(FaceBVH *facebvhptr, int p_max_de
 								points[current_face.points[1]],
 								points[current_face.points[2]]
 							};
-							Vector3 current_normal = Plane(current_points[0], current_points[1], current_points[2]).normal;
+							Plane current_plane(current_points[0], current_points[1], current_points[2]);
+							Vector3 current_normal = current_plane.normal;
 							Vector3 intersection_point;
 
-							// Check if faces are co-planar.
-							if ((current_normal - face_normal).length_squared() < CMP_EPSILON2 &&
-									is_point_in_triangle(face_center, current_points)) {
+							// Check if faces are co-planar (within vertex_snap) and facing the same direction.
+							if (current_normal.dot(face_normal) > 0.9999 &&
+									Math::abs(current_plane.distance_to(face_center)) <= vertex_snap &&
+									is_point_in_triangle(current_plane.project(face_center), current_points)) {
 								// Only add an intersection if not a B face.
 								if (!face.from_b) {
 									_add_distance(intersectionsA, intersectionsB, current_face.from_b, 0);
 								}
 							} else if (ray_intersects_triangle(face_center, face_normal, current_points, CMP_EPSILON, intersection_point)) {
 								real_t distance = (intersection_point - face_center).length();
-								_add_distance(intersectionsA, intersectionsB, current_face.from_b, distance);
+								// Ignore sub-snap gaps against opposite-facing flush touching faces.
+								if (distance >= vertex_snap || current_normal.dot(face_normal) > -0.9999) {
+									_add_distance(intersectionsA, intersectionsB, current_face.from_b, distance);
+								}
 							}
 						}
 
@@ -733,9 +849,9 @@ void CSGBrushOperation::MeshMerge::add_face(const Vector3 p_points[3], const Vec
 	int indices[3];
 	for (int i = 0; i < 3; i++) {
 		VertexKey vk;
-		vk.x = int((double(p_points[i].x) + double(vertex_snap) * 0.31234) / double(vertex_snap));
-		vk.y = int((double(p_points[i].y) + double(vertex_snap) * 0.31234) / double(vertex_snap));
-		vk.z = int((double(p_points[i].z) + double(vertex_snap) * 0.31234) / double(vertex_snap));
+		vk.x = int32_t(Math::floor((double(p_points[i].x) + double(vertex_snap) * 0.31234) / double(vertex_snap)));
+		vk.y = int32_t(Math::floor((double(p_points[i].y) + double(vertex_snap) * 0.31234) / double(vertex_snap)));
+		vk.z = int32_t(Math::floor((double(p_points[i].z) + double(vertex_snap) * 0.31234) / double(vertex_snap)));
 
 		int res;
 		if (snap_cache.lookup(vk, res)) {
@@ -912,10 +1028,10 @@ void CSGBrushOperation::Build2DFaces::_merge_faces(const Vector<int> &p_segment_
 				vertices[p_segment_indices[closest_idx]].point
 			};
 			if (are_segements_parallel(edge1, edge2, vertex_snap2)) {
-				if (!degenerate_points.find(outer_edge_idx[0])) {
+				if (degenerate_points.find(outer_edge_idx[0]) == -1) {
 					degenerate_points.push_back(outer_edge_idx[0]);
 				}
-				if (!degenerate_points.find(outer_edge_idx[1])) {
+				if (degenerate_points.find(outer_edge_idx[1]) == -1) {
 					degenerate_points.push_back(outer_edge_idx[1]);
 				}
 				continue;
@@ -971,6 +1087,7 @@ void CSGBrushOperation::Build2DFaces::_merge_faces(const Vector<int> &p_segment_
 				}
 
 				// Check if point is on an each edge.
+				bool face_modified = false;
 				for (int face_edge_idx = 0; face_edge_idx < 3; ++face_edge_idx) {
 					Vector2 edge_points[2] = {
 						face_points[face_edge_idx],
@@ -986,6 +1103,10 @@ void CSGBrushOperation::Build2DFaces::_merge_faces(const Vector<int> &p_segment_
 							faces.remove(face_idx);
 							// Update index.
 							--face_idx;
+							face_modified = true;
+							break;
+						}
+						if (degenerate_idx == face.vertex_idx[face_edge_idx] || degenerate_idx == face.vertex_idx[(face_edge_idx + 1) % 3]) {
 							break;
 						}
 
@@ -1005,10 +1126,14 @@ void CSGBrushOperation::Build2DFaces::_merge_faces(const Vector<int> &p_segment_
 
 						// Don't check against the new faces.
 						++face_idx;
+						face_modified = true;
 
 						// No need to check other edges.
 						break;
 					}
+				}
+				if (face_modified) {
+					break;
 				}
 			}
 		}
@@ -1017,7 +1142,8 @@ void CSGBrushOperation::Build2DFaces::_merge_faces(const Vector<int> &p_segment_
 
 void CSGBrushOperation::Build2DFaces::_find_edge_intersections(const Vector2 p_segment_points[2], Vector<int> &r_segment_indices) {
 	// For each face.
-	for (int face_idx = 0; face_idx < faces.size(); ++face_idx) {
+	int iter_budget = faces.size() * 8 + 1024;
+	for (int face_idx = 0; face_idx < faces.size() && iter_budget > 0; ++face_idx, --iter_budget) {
 		Face2D face = faces[face_idx];
 		Vertex2D face_vertices[3] = {
 			vertices[face.vertex_idx[0]],
@@ -1067,6 +1193,10 @@ void CSGBrushOperation::Build2DFaces::_find_edge_intersections(const Vector2 p_s
 				int new_vertex_idx = _add_vertex(new_vertex);
 				int opposite_vertex_idx = face.vertex_idx[(face_edge_idx + 2) % 3];
 				_add_vertex_idx_sorted(r_segment_indices, new_vertex_idx);
+
+				if (new_vertex_idx == face.vertex_idx[face_edge_idx] || new_vertex_idx == face.vertex_idx[(face_edge_idx + 1) % 3]) {
+					continue;
+				}
 
 				// If new vertex snaps to opposite vertex, just delete this face.
 				if (new_vertex_idx == opposite_vertex_idx) {
@@ -1239,11 +1369,12 @@ void CSGBrushOperation::Build2DFaces::insert(const CSGBrush &p_brush, int p_face
 
 	Vector2 points_2D[3];
 	int points_count = 0;
+	real_t snap = Math::sqrt(vertex_snap2);
 
 	for (int i = 0; i < 3; i++) {
 		Vector3 point_3D = p_brush.faces[p_face_idx].vertices[i];
 
-		if (plane.has_point(point_3D)) {
+		if (Math::abs(plane.distance_to(point_3D)) <= snap) {
 			// Point is in the plane, add it.
 			Vector3 point_2D = plane.project(point_3D);
 			point_2D = to_2D.xform(point_2D);
@@ -1252,7 +1383,7 @@ void CSGBrushOperation::Build2DFaces::insert(const CSGBrush &p_brush, int p_face
 		} else {
 			Vector3 next_point_3D = p_brush.faces[p_face_idx].vertices[(i + 1) % 3];
 
-			if (plane.has_point(next_point_3D)) {
+			if (Math::abs(plane.distance_to(next_point_3D)) <= snap) {
 				continue; // Next point is in plane, it will be added separately.
 			}
 			if (plane.is_point_over(point_3D) == plane.is_point_over(next_point_3D)) {
@@ -1392,7 +1523,7 @@ void CSGBrushOperation::update_faces(const CSGBrush &p_brush_a, const int p_face
 	ERR_FAIL_COND_MSG(plane_a.normal == Vector3(), "Couldn't form plane from Brush A face.");
 
 	for (int i = 0; i < 3; i++) {
-		if (plane_a.has_point(vertices_b[i])) {
+		if (Math::abs(plane_a.distance_to(vertices_b[i])) <= p_vertex_snap) {
 			// In plane.
 		} else if (plane_a.is_point_over(vertices_b[i])) {
 			over_count++;
@@ -1412,7 +1543,7 @@ void CSGBrushOperation::update_faces(const CSGBrush &p_brush_a, const int p_face
 	ERR_FAIL_COND_MSG(plane_b.normal == Vector3(), "Couldn't form plane from Brush B face.");
 
 	for (int i = 0; i < 3; i++) {
-		if (plane_b.has_point(vertices_a[i])) {
+		if (Math::abs(plane_b.distance_to(vertices_a[i])) <= p_vertex_snap) {
 			// In plane.
 		} else if (plane_b.is_point_over(vertices_a[i])) {
 			over_count++;

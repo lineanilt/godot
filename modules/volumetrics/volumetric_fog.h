@@ -212,6 +212,7 @@ private:
 		int work_w = 0;
 		int work_h = 0;
 
+		bool has_rendered = false;
 		int history_idx = 0;
 		bool history_valid = false;
 		float prev_view_mat[16] = {};
@@ -242,16 +243,16 @@ private:
 	bool enabled = true;
 	bool editor_preview = true;
 	bool auto_composite = true;
-	float density = 0.02f;
-	Color albedo = Color(0.9f, 0.92f, 0.95f, 1.0f);
+	float density = 0.015f;
+	Color albedo = Color(0.94f, 0.96f, 1.0f, 1.0f);
 	Color emission = Color(0.0f, 0.0f, 0.0f, 1.0f);
 	float emission_energy = 0.0f;
-	float anisotropy = 0.5f;
-	float light_fog_ratio = 0.0f;
+	float anisotropy = 0.65f;
+	float light_fog_ratio = 1.5f;
 	bool use_environment_ambient = true;
 	Color ambient_light_color = Color(0.15f, 0.18f, 0.22f, 1.0f);
-	float ambient_light_energy = 0.2f;
-	float sky_affect = 1.0f;
+	float ambient_light_energy = 0.14f;
+	float sky_affect = 0.75f;
 
 	// Height Fog
 	bool height_fog_enabled = false;
@@ -259,22 +260,22 @@ private:
 	float height_fog_falloff = 0.2f;
 
 	// Noise
-	bool noise_enabled = false;
-	float noise_scale = 0.1f;
-	float noise_strength = 0.5f;
-	Vector3 noise_wind = Vector3(0.4f, 0.05f, 0.2f);
+	bool noise_enabled = true;
+	float noise_scale = 0.08f;
+	float noise_strength = 0.30f;
+	Vector3 noise_wind = Vector3(0.25f, 0.03f, 0.15f);
 
 	// Raymarching & Quality
-	int steps = 24;
-	int editor_max_steps = 16;
+	int steps = 32;
+	int editor_max_steps = 24;
 	float max_distance = 120.0f;
-	float distance_fade = 0.2f;
+	float distance_fade = 0.25f;
 	StepDistribution step_distribution = STEP_QUADRATIC;
-	float jitter = 0.5f;
+	float jitter = 0.75f;
 	float resolution_scale = 0.5f;
 	bool temporal_reprojection = true;
-	float temporal_blend = 0.18f;
-	int spatial_denoise_passes = 1;
+	float temporal_blend = 0.12f;
+	int spatial_denoise_passes = 2;
 	bool bilateral_upsample = true;
 
 	// Directional Lights (Depth-Texture Based)
@@ -304,6 +305,20 @@ private:
 	float omni_ss_shadow_softness = 0.25f;
 	float omni_ss_shadow_strength = 0.9f;
 
+	// Dust Motes
+	bool dust_motes_enabled = false;
+	int dust_motes_count = 3000;
+	float dust_motes_max_distance = 30.0f;
+	float dust_motes_distance_fade = 0.25f;
+	float dust_motes_size = 0.015f;
+	float dust_motes_brightness = 1.5f;
+	Color dust_motes_color = Color(1.0f, 0.98f, 0.94f, 1.0f);
+	float dust_motes_anisotropy = 0.7f;
+	float dust_motes_ambient_affect = 0.02f;
+	float dust_motes_swirl_speed = 0.8f;
+	float dust_motes_swirl_amplitude = 0.35f;
+	float dust_motes_follow_fog_density = 0.0f;
+
 	// Exported Textures & Per-Viewport State
 	Ref<ImageTexture> fog_texture;
 	Ref<ImageTexture> low_depth_texture;
@@ -323,6 +338,8 @@ private:
 	uint64_t frame_counter = 0;
 	uint64_t dir_shadow_frame = 0;
 	uint64_t spot_shadow_frame = 0;
+	uint64_t vp_rr_index = 0;
+	void *frame_fence = nullptr;
 	float noise_time = 0.0f;
 
 	// Raw OpenGL 4.3 Resources
@@ -336,6 +353,7 @@ private:
 	uint32_t denoise_program = 0;
 	uint32_t finalize_program = 0;
 	uint32_t composite_program = 0;
+	uint32_t dust_program = 0;
 
 	uint32_t dir_depth_fbo = 0;
 	uint32_t dir_depth_array = 0;
@@ -547,6 +565,43 @@ public:
 
 	void set_omni_ss_shadow_strength(float p_strength);
 	float get_omni_ss_shadow_strength() const { return omni_ss_shadow_strength; }
+
+	// Dust Motes
+	void set_dust_motes_enabled(bool p_enable) { dust_motes_enabled = p_enable; }
+	bool is_dust_motes_enabled() const { return dust_motes_enabled; }
+
+	void set_dust_motes_count(int p_count);
+	int get_dust_motes_count() const { return dust_motes_count; }
+
+	void set_dust_motes_max_distance(float p_dist);
+	float get_dust_motes_max_distance() const { return dust_motes_max_distance; }
+
+	void set_dust_motes_distance_fade(float p_fade);
+	float get_dust_motes_distance_fade() const { return dust_motes_distance_fade; }
+
+	void set_dust_motes_size(float p_size);
+	float get_dust_motes_size() const { return dust_motes_size; }
+
+	void set_dust_motes_brightness(float p_brightness);
+	float get_dust_motes_brightness() const { return dust_motes_brightness; }
+
+	void set_dust_motes_color(const Color &p_color) { dust_motes_color = p_color; }
+	Color get_dust_motes_color() const { return dust_motes_color; }
+
+	void set_dust_motes_anisotropy(float p_anisotropy);
+	float get_dust_motes_anisotropy() const { return dust_motes_anisotropy; }
+
+	void set_dust_motes_ambient_affect(float p_affect);
+	float get_dust_motes_ambient_affect() const { return dust_motes_ambient_affect; }
+
+	void set_dust_motes_swirl_speed(float p_speed);
+	float get_dust_motes_swirl_speed() const { return dust_motes_swirl_speed; }
+
+	void set_dust_motes_swirl_amplitude(float p_amp);
+	float get_dust_motes_swirl_amplitude() const { return dust_motes_swirl_amplitude; }
+
+	void set_dust_motes_follow_fog_density(float p_follow);
+	float get_dust_motes_follow_fog_density() const { return dust_motes_follow_fog_density; }
 
 	Ref<Texture> get_fog_texture() const { return fog_texture; }
 };

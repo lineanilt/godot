@@ -45,11 +45,17 @@
 #ifndef GL_TEXTURE_FETCH_BARRIER_BIT
 #define GL_TEXTURE_FETCH_BARRIER_BIT 0x00000008
 #endif
+#ifndef GL_READ_ONLY
+#define GL_READ_ONLY 0x88B8
+#endif
 #ifndef GL_WRITE_ONLY
 #define GL_WRITE_ONLY 0x88B9
 #endif
 #ifndef GL_FRAMEBUFFER_SRGB
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
+#endif
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
 #endif
 #ifndef GL_RGBA16F
 #define GL_RGBA16F 0x881A
@@ -371,6 +377,7 @@ void RTAO::_notification(int p_what) {
 			if (VisualServer::get_singleton() && VisualServer::get_singleton()->is_connected("frame_pre_draw", this, "_on_frame_pre_draw")) {
 				VisualServer::get_singleton()->disconnect("frame_pre_draw", this, "_on_frame_pre_draw");
 			}
+			GL43EffectHelpers::release_rt_shader_init_owner(this);
 			_unregister_scene_hook();
 		} break;
 
@@ -1026,64 +1033,105 @@ void RTAO::_collect_scene_snapshot() {
 }
 
 bool RTAO::_init_gl_resources() {
-	if (gl_attempted) return gl_ready;
-	gl_attempted = true;
+	if (gl_ready) return true;
+	if (gl_failed) return false;
 	gl_thread_id = Thread::get_caller_id();
 
 	if (!SharedGL43Context::get_singleton()->is_available()) {
 		ERR_PRINT("RTAO: Shared OpenGL 4.3 context not available.");
+		gl_failed = true;
+		GL43EffectHelpers::release_rt_shader_init_owner(this);
 		return false;
 	}
 
-	if (!raytracer.init_gl()) {
-		return false;
-	}
-	if (!tex_pool.init_gl("RTAO")) {
+	if (!GL43EffectHelpers::acquire_rt_shader_init_slot(this)) {
 		return false;
 	}
 
-	gbuf_program = GL43EffectHelpers::link_vf_program(RTAOShaders::GBUF_VERT_GLSL, RTAOShaders::GBUF_FRAG_GLSL, "RTAO", "GBuffer");
+	switch (gl_init_step) {
+		case 0: {
+			if (!raytracer.init_gl() || !tex_pool.init_gl("RTAO")) {
+				gl_failed = true;
+				GL43EffectHelpers::release_rt_shader_init_owner(this);
+				return false;
+			}
+			uint8_t white[4] = { 255, 255, 255, 255 };
+			glActiveTexture(GL_TEXTURE0);
+			glGenTextures(1, &dummy_gl_3d);
+			glBindTexture(GL_TEXTURE_3D, dummy_gl_3d);
+			glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 1, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+			glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glBindTexture(GL_TEXTURE_3D, 0);
 
-	String vol_src = String("#version 430 core\n") + GL43Raytracer::get_glsl_common() + RTAOShaders::BVH_COMMON_GLSL + RTAOShaders::VOLUME_COMPUTE_GLSL_BODY;
-	String rt_src = String("#version 430 core\n") + GL43Raytracer::get_glsl_common() + RTAOShaders::BVH_COMMON_GLSL + RTAOShaders::RT_COMPUTE_GLSL_BODY;
+			glGenBuffers(1, &ssbo_materials);
+			glGenBuffers(1, &ssbo_local_vols);
+			glGenBuffers(1, &ssbo_baked_vols);
+			glGenBuffers(1, &ubo_lights);
 
-	volume_program = GL43EffectHelpers::link_compute_program(vol_src.utf8().get_data(), "RTAO", "Volume3D");
-	volume_filter_program = GL43EffectHelpers::link_compute_program(RTAOShaders::VOLUME_FILTER_COMPUTE_GLSL, "RTAO", "Volume3DFilter");
-	rt_program = GL43EffectHelpers::link_compute_program(rt_src.utf8().get_data(), "RTAO", "RaytraceAO");
-	reconstruct_program = GL43EffectHelpers::link_compute_program(RTAOShaders::RECONSTRUCT_COMPUTE_GLSL, "RTAO", "Reconstruct");
-	denoise_program = GL43EffectHelpers::link_compute_program(RTAOShaders::DENOISE_COMPUTE_GLSL, "RTAO", "Denoise");
-	composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), RTAO_COMPOSITE_FRAG_GLSL, "RTAO", "Composite");
-
-	if (!gbuf_program || !volume_program || !volume_filter_program || !rt_program || !reconstruct_program || !denoise_program || !composite_program) {
-		return false;
+			gbuf_program = GL43EffectHelpers::link_vf_program(RTAOShaders::GBUF_VERT_GLSL, RTAOShaders::GBUF_FRAG_GLSL, "RTAO", "GBuffer");
+			if (!gbuf_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 1;
+			return false;
+		}
+		case 1: {
+			String vol_src = String("#version 430 core\n") + GL43Raytracer::get_glsl_common() + RTAOShaders::BVH_COMMON_GLSL + RTAOShaders::VOLUME_COMPUTE_GLSL_BODY;
+			volume_program = GL43EffectHelpers::link_compute_program(vol_src.utf8().get_data(), "RTAO", "Volume3D");
+			if (!volume_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 2;
+			return false;
+		}
+		case 2: {
+			volume_filter_program = GL43EffectHelpers::link_compute_program(RTAOShaders::VOLUME_FILTER_COMPUTE_GLSL, "RTAO", "Volume3DFilter");
+			if (!volume_filter_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 3;
+			return false;
+		}
+		case 3: {
+			String rt_src = String("#version 430 core\n") + GL43Raytracer::get_glsl_common() + RTAOShaders::BVH_COMMON_GLSL + RTAOShaders::RT_COMPUTE_GLSL_BODY;
+			rt_program = GL43EffectHelpers::link_compute_program(rt_src.utf8().get_data(), "RTAO", "RaytraceAO");
+			if (!rt_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 4;
+			return false;
+		}
+		case 4: {
+			reconstruct_program = GL43EffectHelpers::link_compute_program(RTAOShaders::RECONSTRUCT_COMPUTE_GLSL, "RTAO", "Reconstruct");
+			if (!reconstruct_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 5;
+			return false;
+		}
+		case 5: {
+			denoise_program = GL43EffectHelpers::link_compute_program(RTAOShaders::DENOISE_COMPUTE_GLSL, "RTAO", "Denoise");
+			if (!denoise_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 6;
+			return false;
+		}
+		case 6: {
+			composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), RTAO_COMPOSITE_FRAG_GLSL, "RTAO", "Composite");
+			if (!composite_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 7;
+			gl_ready = true;
+			GL43EffectHelpers::release_rt_shader_init_owner(this);
+			return true;
+		}
 	}
-
-	uint8_t white[4] = { 255, 255, 255, 255 };
-	glActiveTexture(GL_TEXTURE0);
-	glGenTextures(1, &dummy_gl_3d);
-	glBindTexture(GL_TEXTURE_3D, dummy_gl_3d);
-	glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 1, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
-	glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glBindTexture(GL_TEXTURE_3D, 0);
-
-	glGenBuffers(1, &ssbo_materials);
-	glGenBuffers(1, &ssbo_local_vols);
-	glGenBuffers(1, &ssbo_baked_vols);
-	glGenBuffers(1, &ubo_lights);
-
-	gl_ready = true;
-	return true;
+	return gl_ready;
 }
 
 void RTAO::_cleanup_gl_resources() {
-	if (!gl_ready || gl_thread_id != Thread::get_caller_id()) {
+	GL43EffectHelpers::release_rt_shader_init_owner(this);
+	if ((!gl_ready && gl_init_step == 0) || gl_thread_id != Thread::get_caller_id()) {
 		return;
 	}
 
 	SharedGL43Context::ScopedScope gl43;
 	if (!gl43.is_active()) {
 		return;
+	}
+
+	if (frame_fence) {
+		SharedGL43Context::get_singleton()->delete_fence(frame_fence);
+		frame_fence = nullptr;
 	}
 
 	raytracer.cleanup_gl();
@@ -1126,7 +1174,8 @@ void RTAO::_cleanup_gl_resources() {
 	if (ubo_lights) { glDeleteBuffers(1, &ubo_lights); ubo_lights = 0; }
 
 	gl_ready = false;
-	gl_attempted = false;
+	gl_failed = false;
+	gl_init_step = 0;
 }
 
 void RTAO::_ensure_gbuffer_size(ViewportRenderState &r_state, int p_w, int p_h) {
@@ -1261,6 +1310,7 @@ void RTAO::_on_frame_pre_draw() {
 
 	bool in_editor = Engine::get_singleton()->is_editor_hint();
 	if (!enabled || !is_visible_in_tree() || (in_editor && !editor_preview) || !get_world().is_valid()) {
+		GL43EffectHelpers::release_rt_shader_init_owner(this);
 		_detach_all_viewports();
 		return;
 	}
@@ -1293,6 +1343,13 @@ void RTAO::_on_frame_pre_draw() {
 	SharedGL43Context::ScopedScope gl43;
 	if (!gl43.is_active()) return;
 
+	if (frame_fence) {
+		if (!SharedGL43Context::get_singleton()->wait_fence(frame_fence, 16000000ULL)) {
+			return;
+		}
+		frame_fence = nullptr;
+	}
+
 	if (!_init_gl_resources()) return;
 
 	glDisable(GL_FRAMEBUFFER_SRGB);
@@ -1322,7 +1379,7 @@ void RTAO::_on_frame_pre_draw() {
 	// =========================================================
 	// 1. REAL-TIME 3D AO VOLUME TEXTURE COMPUTE PASS (Shared across viewports)
 	// =========================================================
-	if (volume_enabled && godot_vol_tex) {
+	if (volume_enabled && godot_vol_tex && frame_counter > 1) {
 		bool vol_res_changed = (alloc_gl_vol_x != snapshot.vol_res[0] || alloc_gl_vol_y != snapshot.vol_res[1] || alloc_gl_vol_z != snapshot.vol_res[2]);
 		_ensure_vol_raw_size(snapshot.vol_res[0], snapshot.vol_res[1], snapshot.vol_res[2]);
 		volume_frame_counter++;
@@ -1361,14 +1418,25 @@ void RTAO::_on_frame_pre_draw() {
 			glUniform1i(glGetUniformLocation(volume_program, "uHasTLAS"), has_tlas ? 1 : 0);
 			glUniform1i(glGetUniformLocation(volume_program, "uRespectCullMode"), respect_material_cull_mode ? 1 : 0);
 			glUniform1i(glGetUniformLocation(volume_program, "uAlphaScissorSupport"), alpha_scissor_support ? 1 : 0);
+			const uint32_t vol_slice_stride = 4u;
+			uint32_t cur_slice_off = vol_slice_offset % vol_slice_stride;
+			vol_slice_offset = (cur_slice_off + 1u) % vol_slice_stride;
 			glUniform1i(glGetUniformLocation(volume_program, "uVolHistValid"), vol_hist_valid ? 1 : 0);
 			glUniform1i(glGetUniformLocation(volume_program, "uVolFrame"), (int)(vol_update_count++ & 0x7FFFFFFF));
+			glUniform1i(glGetUniformLocation(volume_program, "uVolSliceOffset"), (int)cur_slice_off);
+			glUniform1i(glGetUniformLocation(volume_program, "uVolSliceStride"), (int)vol_slice_stride);
 
 			GLuint vgx = (GLuint)((snapshot.vol_res[0] + 3) / 4);
 			GLuint vgy = (GLuint)((snapshot.vol_res[1] + 3) / 4);
 			GLuint vgz = (GLuint)((snapshot.vol_res[2] + 3) / 4);
 			gl43_ctx->dispatch_compute(vgx, vgy, vgz);
 			gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+
+			gl43_ctx->bind_image_texture(0, 0, 0, true, 0, GL_READ_ONLY, GL_RGBA8);
+			glActiveTexture(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_3D, 0);
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
 			glUseProgram(volume_filter_program);
 			gl43_ctx->bind_image_texture(0, godot_vol_tex->tex_id, 0, true, 0, GL_WRITE_ONLY, GL_RGBA16F);
@@ -1377,6 +1445,10 @@ void RTAO::_on_frame_pre_draw() {
 			glUniform1i(glGetUniformLocation(volume_filter_program, "uRawAOVolume"), 0);
 			gl43_ctx->dispatch_compute(vgx, vgy, vgz);
 			gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+
+			gl43_ctx->bind_image_texture(0, 0, 0, true, 0, GL_READ_ONLY, GL_RGBA8);
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_3D, 0);
 
 			std::memcpy(prev_vol_min, snapshot.vol_min, sizeof(prev_vol_min));
 			std::memcpy(rendered_vol_min, snapshot.vol_min, sizeof(rendered_vol_min));
@@ -1398,11 +1470,14 @@ void RTAO::_on_frame_pre_draw() {
 	bool need_denoise = (spatial_denoise_passes > 0);
 	bool need_post = need_reconstruct || need_denoise;
 
+	size_t rr_vp = snapshot.viewports.empty() ? 0 : (size_t)(vp_rr_index % snapshot.viewports.size());
+	vp_rr_index++;
 	for (size_t vi = 0; vi < snapshot.viewports.size(); vi++) {
 		const ViewportSnapshot &vsnap = snapshot.viewports[vi];
 		auto st_it = viewport_states.find(vsnap.vp_id);
 		if (st_it == viewport_states.end()) continue;
 		ViewportRenderState &vst = st_it->second;
+		if (snapshot.viewports.size() > 1 && vst.has_rendered && vi != rr_vp) continue;
 
 		RasterizerStorageGLES3::Texture *godot_ao_tex = rs->texture_owner.getornull(vst.ao_texture->get_rid());
 		if (!godot_ao_tex || godot_ao_tex->tex_id == 0) continue;
@@ -1627,8 +1702,11 @@ void RTAO::_on_frame_pre_draw() {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 		glBindTexture(GL_TEXTURE_2D, 0);
+		vst.has_rendered = true;
 	}
 
+	SharedGL43Context::get_singleton()->bind_image_texture(0, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+	SharedGL43Context::get_singleton()->bind_image_texture(1, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
 	for (int i = 0; i < 8; i++) {
 		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)i, 0);
 	}
@@ -1646,6 +1724,7 @@ void RTAO::_on_frame_pre_draw() {
 	glBindVertexArray(0);
 	glUseProgram(0);
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	frame_fence = SharedGL43Context::get_singleton()->create_fence();
 }
 
 void RTAO::reset_history() {
@@ -1657,6 +1736,7 @@ void RTAO::reset_history() {
 void RTAO::set_enabled(bool p_enabled) {
 	enabled = p_enabled;
 	if (!enabled) {
+		GL43EffectHelpers::release_rt_shader_init_owner(this);
 		_detach_all_viewports();
 		reset_history();
 	}
@@ -1665,6 +1745,7 @@ void RTAO::set_enabled(bool p_enabled) {
 void RTAO::set_editor_preview(bool p_preview) {
 	editor_preview = p_preview;
 	if (!editor_preview && Engine::get_singleton()->is_editor_hint()) {
+		GL43EffectHelpers::release_rt_shader_init_owner(this);
 		_detach_all_viewports();
 		reset_history();
 	}

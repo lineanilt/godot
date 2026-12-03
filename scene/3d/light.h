@@ -315,6 +315,9 @@ protected:
 public:
 	virtual String get_configuration_warning() const;
 
+	void set_tube_mode(bool p_enable);
+	bool is_tube_mode() const;
+
 	SpotLight() :
 			Light(VisualServer::LIGHT_SPOT) {}
 };

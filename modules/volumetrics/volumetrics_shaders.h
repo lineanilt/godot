@@ -713,28 +713,59 @@ void main() {
 
 	vec4 prevVP = uPrevView * vec4(wp.xyz, 1.0);
 	float expectedPrevZ = max(-prevVP.z, 0.001);
-	float sampledPrevZ = textureLod(uPrevLinearDepth, prevUv, 0.0).r;
-	if (abs(expectedPrevZ - sampledPrevZ) > max(0.25, expectedPrevZ * 0.12)) {
+	float sigmaPrevZ = max(0.06, expectedPrevZ * 0.035);
+	float invTwoSigmaPrev2 = 0.5 / (sigmaPrevZ * sigmaPrevZ);
+	float maxPrevDiff = max(0.25, expectedPrevZ * 0.12);
+
+	vec2 hCoord = prevUv * vec2(sz) - 0.5;
+	ivec2 hBase = ivec2(floor(hCoord));
+	vec2 hf = clamp(hCoord - vec2(hBase), vec2(0.0), vec2(1.0));
+	ivec2 maxIdx = sz - 1;
+
+	vec4 histSum = vec4(0.0);
+	float hwSum = 0.0;
+	for (int hy = 0; hy <= 1; hy++) {
+		float wy = (hy == 0) ? (1.0 - hf.y) : hf.y;
+		for (int hx = 0; hx <= 1; hx++) {
+			float wx = (hx == 0) ? (1.0 - hf.x) : hf.x;
+			ivec2 c = clamp(hBase + ivec2(hx, hy), ivec2(0), maxIdx);
+			float pz = texelFetch(uPrevLinearDepth, c, 0).r;
+			float dz = abs(expectedPrevZ - pz);
+			if (dz < maxPrevDiff) {
+				float w = wx * wy * exp(-dz * dz * invTwoSigmaPrev2);
+				histSum += texelFetch(uHistoryFog, c, 0) * w;
+				hwSum += w;
+			}
+		}
+	}
+
+	if (hwSum <= 1e-4) {
 		imageStore(uOutFog, px, cur);
 		return;
 	}
+	vec4 hist = histSum / hwSum;
 
+	float curDepthTol = max(0.25, curLinZ * 0.12);
 	vec4 m1 = vec4(0.0);
 	vec4 m2 = vec4(0.0);
+	float cnt = 0.0;
 	for (int dy = -1; dy <= 1; dy++) {
 		for (int dx = -1; dx <= 1; dx++) {
-			ivec2 np = clamp(px + ivec2(dx, dy), ivec2(0), sz - 1);
-			vec4 s = texelFetch(uCurrentFog, np, 0);
-			m1 += s;
-			m2 += s * s;
+			ivec2 np = clamp(px + ivec2(dx, dy), ivec2(0), maxIdx);
+			float nz = texelFetch(uCurLinearDepth, np, 0).r;
+			if (abs(curLinZ - nz) < curDepthTol || (dx == 0 && dy == 0)) {
+				vec4 s = texelFetch(uCurrentFog, np, 0);
+				m1 += s;
+				m2 += s * s;
+				cnt += 1.0;
+			}
 		}
 	}
-	vec4 mean = m1 / 9.0;
-	vec4 stddev = sqrt(max(m2 / 9.0 - mean * mean, vec4(0.0)));
+	vec4 mean = m1 / max(cnt, 1.0);
+	vec4 stddev = sqrt(max(m2 / max(cnt, 1.0) - mean * mean, vec4(0.0)));
 	vec4 cMin = max(vec4(0.0), mean - stddev * 1.25 - vec4(0.004));
 	vec4 cMax = mean + stddev * 1.25 + vec4(0.004);
 
-	vec4 hist = textureLod(uHistoryFog, prevUv, 0.0);
 	hist = clamp(hist, cMin, cMax);
 
 	vec4 outCol = mix(hist, cur, clamp(uBlend, 0.02, 1.0));
@@ -899,41 +930,55 @@ void fragment() {
 		float full_d = textureLod(DEPTH_TEXTURE, SCREEN_UV, 0.0).r;
 		float full_z = linearize_depth(full_d, SCREEN_UV);
 
-		vec2 low_size = vec2(textureSize(u_fog_tex, 0));
-		vec2 inv_low = 1.0 / max(low_size, vec2(1.0));
-		vec2 fcoord = SCREEN_UV * low_size - 0.5;
-		vec2 base = floor(fcoord);
-		vec2 f = clamp(fcoord - base, vec2(0.0), vec2(1.0));
+		ivec2 low_size = textureSize(u_fog_tex, 0);
+		ivec2 max_idx = low_size - 1;
+		vec2 fcoord = SCREEN_UV * vec2(low_size) - 0.5;
+		ivec2 base = ivec2(floor(fcoord));
+		vec2 f = clamp(fcoord - vec2(base), vec2(0.0), vec2(1.0));
 
-		vec2 uv00 = clamp((base + vec2(0.5, 0.5)) * inv_low, vec2(0.0), vec2(1.0));
-		vec2 uv10 = clamp((base + vec2(1.5, 0.5)) * inv_low, vec2(0.0), vec2(1.0));
-		vec2 uv01 = clamp((base + vec2(0.5, 1.5)) * inv_low, vec2(0.0), vec2(1.0));
-		vec2 uv11 = clamp((base + vec2(1.5, 1.5)) * inv_low, vec2(0.0), vec2(1.0));
+		float sigma = max(0.04, full_z * 0.02);
+		float inv_two_sigma2 = 0.5 / (sigma * sigma);
 
-		float z00 = textureLod(u_low_depth_tex, uv00, 0.0).r;
-		float z10 = textureLod(u_low_depth_tex, uv10, 0.0).r;
-		float z01 = textureLod(u_low_depth_tex, uv01, 0.0).r;
-		float z11 = textureLod(u_low_depth_tex, uv11, 0.0).r;
+		vec4 fog_sum = vec4(0.0);
+		float w_sum = 0.0;
+		vec4 best_fog = vec4(0.0);
+		float best_diff = 1e20;
 
-		float sigma = max(0.05, full_z * 0.025);
-		float d00 = (full_z - z00) / sigma;
-		float d10 = (full_z - z10) / sigma;
-		float d01 = (full_z - z01) / sigma;
-		float d11 = (full_z - z11) / sigma;
-		float w00 = ((1.0 - f.x) * (1.0 - f.y)) * exp(-0.5 * d00 * d00);
-		float w10 = (f.x * (1.0 - f.y)) * exp(-0.5 * d10 * d10);
-		float w01 = ((1.0 - f.x) * f.y) * exp(-0.5 * d01 * d01);
-		float w11 = (f.x * f.y) * exp(-0.5 * d11 * d11);
+		for (int dy = 0; dy <= 1; dy++) {
+			float wy = (dy == 0) ? (1.0 - f.y) : f.y;
+			for (int dx = 0; dx <= 1; dx++) {
+				float wx = (dx == 0) ? (1.0 - f.x) : f.x;
+				ivec2 c = clamp(base + ivec2(dx, dy), ivec2(0), max_idx);
+				float zn = texelFetch(u_low_depth_tex, c, 0).r;
+				vec4 fn = texelFetch(u_fog_tex, c, 0);
+				float dz = abs(full_z - zn);
+				if (dz < best_diff) {
+					best_diff = dz;
+					best_fog = fn;
+				}
+				float w = wx * wy * exp(-dz * dz * inv_two_sigma2);
+				fog_sum += fn * w;
+				w_sum += w;
+			}
+		}
 
-		float w_sum = w00 + w10 + w01 + w11;
-		vec4 s00 = textureLod(u_fog_tex, uv00, 0.0);
-		vec4 s10 = textureLod(u_fog_tex, uv10, 0.0);
-		vec4 s01 = textureLod(u_fog_tex, uv01, 0.0);
-		vec4 s11 = textureLod(u_fog_tex, uv11, 0.0);
-
-		fog = (w_sum > 0.000001)
-			? (s00 * w00 + s10 * w10 + s01 * w01 + s11 * w11) / w_sum
-			: textureLod(u_fog_tex, SCREEN_UV, 0.0);
+		if (w_sum > 1e-4) {
+			fog = fog_sum / w_sum;
+		} else {
+			ivec2 center = clamp(ivec2(round(fcoord)), ivec2(0), max_idx);
+			for (int oy = -1; oy <= 1; oy++) {
+				for (int ox = -1; ox <= 1; ox++) {
+					ivec2 c = clamp(center + ivec2(ox, oy), ivec2(0), max_idx);
+					float zn = texelFetch(u_low_depth_tex, c, 0).r;
+					float dz = abs(full_z - zn);
+					if (dz < best_diff) {
+						best_diff = dz;
+						best_fog = texelFetch(u_fog_tex, c, 0);
+					}
+				}
+			}
+			fog = best_fog;
+		}
 	} else {
 		fog = textureLod(u_fog_tex, SCREEN_UV, 0.0);
 	}
@@ -947,6 +992,523 @@ void fragment() {
 	COLOR = vec4(out_rgb, 1.0);
 }
 )SHADER";
+
+// Raw OpenGL 4.3 Full-Resolution Toroidal Dust Motes Shaders
+static const char *DUST_MOTES_VERT_GLSL = R"GLSL(
+#version 430 core
+
+uniform sampler2DArray uDirDepthArray;
+uniform sampler2DArray uSpotDepthArray;
+uniform sampler2D uDirProj0;
+uniform sampler3D uBakedTex0;
+uniform sampler3D uBakedTex1;
+uniform sampler3D uBakedTex2;
+uniform sampler3D uBakedTex3;
+
+uniform mat4 uViewMat;
+uniform mat4 uProj;
+uniform vec3 uCamPos;
+uniform vec2 uViewportSize;
+
+uniform float uTime;
+uniform float uDustBoxSize;
+uniform float uDustMaxDistance;
+uniform float uDustDistanceFade;
+uniform float uDustSize;
+uniform float uDustBrightness;
+uniform vec3 uDustColor;
+uniform float uDustAnisotropy;
+uniform float uDustAmbientAffect;
+uniform float uDustSwirlSpeed;
+uniform float uDustSwirlAmp;
+uniform float uDustFollowFog;
+uniform vec3 uWind;
+
+uniform float uGlobalDensity;
+uniform vec3 uGlobalAlbedo;
+uniform vec3 uAmbientColor;
+uniform float uAnisotropy;
+
+uniform int uHeightFogEnabled;
+uniform float uHeightFogBase;
+uniform float uHeightFogFalloff;
+
+uniform int uNoiseEnabled;
+uniform float uNoiseScale;
+uniform float uNoiseStrength;
+uniform vec3 uNoiseOffset;
+
+uniform int uFocusActive;
+uniform vec3 uFocusPos;
+uniform float uFocusRadius;
+uniform float uFocusFalloff;
+uniform float uFocusDensityMult;
+
+uniform int uDirCount;
+uniform int uDir0HasProj;
+uniform int uDir0ProjToLinear;
+uniform int uDirRes;
+
+uniform int uSpotCount;
+uniform float uSpotNearPlane;
+uniform int uSpotRes;
+
+uniform int uOmniCount;
+uniform int uLocalCount;
+uniform int uBakedCount;
+
+struct DirLight {
+	mat4 vp;
+	vec4 dirBias;
+	vec4 colorFlags;
+	vec4 projColor;
+	vec4 projUV;
+	vec4 projExtra;
+};
+
+struct SpotLight {
+	mat4 vp;
+	vec4 posRange;
+	vec4 dirAtten;
+	vec4 colorCone;
+	vec4 params;
+};
+
+struct OmniLight {
+	vec4 posRange;
+	vec4 viewAtten;
+	vec4 colorFlags;
+};
+
+struct LocalVolume {
+	vec4 invRow0;
+	vec4 invRow1;
+	vec4 invRow2;
+	vec4 albedoDensity;
+	vec4 emissionFalloff;
+	vec4 params;
+	vec4 noiseOffset;
+};
+
+struct BakedVolume {
+	vec4 invRow0;
+	vec4 invRow1;
+	vec4 invRow2;
+	vec4 tintDens;
+	vec4 params;
+};
+
+layout (std430, binding = 0) readonly buffer DirLightBuf { DirLight dirLights[]; };
+layout (std430, binding = 1) readonly buffer SpotLightBuf { SpotLight spotLights[]; };
+layout (std430, binding = 2) readonly buffer OmniLightBuf { OmniLight omniLights[]; };
+layout (std430, binding = 3) readonly buffer LocalVolBuf { LocalVolume localVols[]; };
+layout (std430, binding = 4) readonly buffer BakedVolBuf { BakedVolume bakedVols[]; };
+
+out vec2 vQuadUV;
+out vec3 vColor;
+out float vViewZ;
+out float vSoftRange;
+
+vec4 hash41(uint id) {
+	uvec4 x = uvec4(id) * uvec4(1597334677u, 3812015801u, 2798796415u, 1979697957u);
+	x = (x ^ (x.yzwx >> 16u)) * uvec4(1597334677u, 3812015801u, 2798796415u, 1979697957u);
+	x = x ^ (x >> 15u);
+	return vec4(x) * (1.0 / 4294967295.0);
+}
+
+float hash31(vec3 p) {
+	p = fract(p * 0.1031);
+	p += dot(p, p.yzx + 33.33);
+	return fract((p.x + p.y) * p.z);
+}
+
+float valueNoise3D(vec3 x) {
+	vec3 i = floor(x);
+	vec3 f = fract(x);
+	f = f * f * (3.0 - 2.0 * f);
+
+	float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
+	float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+	float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+	float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+	float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+	float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+	float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+	float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+
+	float nx00 = mix(n000, n100, f.x);
+	float nx10 = mix(n010, n110, f.x);
+	float nx01 = mix(n001, n101, f.x);
+	float nx11 = mix(n011, n111, f.x);
+	return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+}
+
+float fbm3D(vec3 p) {
+	return valueNoise3D(p) * 0.65 + valueNoise3D(p * 2.03) * 0.35;
+}
+
+float hgPhase(float cosTheta, float g) {
+	float g2 = g * g;
+	float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.002);
+	float p = (1.0 - g2) / (12.56637061436 * pow(denom, 1.5));
+	return min(p, 16.0);
+}
+
+vec2 xformProjUV(vec2 uv, vec2 scale, vec2 offset, float rot) {
+	vec2 p = uv - 0.5;
+	float c = cos(rot);
+	float s = sin(rot);
+	p = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+	return p * scale + offset + 0.5;
+}
+
+float sampleDirShadowPCF(int layer, vec3 uvd, float bias) {
+	float invRes = 1.0 / float(max(uDirRes, 1));
+	vec2 offsets[4] = vec2[4](
+		vec2(-0.5, -0.5) * invRes,
+		vec2( 0.5, -0.5) * invRes,
+		vec2(-0.5,  0.5) * invRes,
+		vec2( 0.5,  0.5) * invRes
+	);
+	float sum = 0.0;
+	for (int k = 0; k < 4; k++) {
+		float dm = textureLod(uDirDepthArray, vec3(uvd.xy + offsets[k], float(layer)), 0.0).r;
+		sum += (uvd.z - bias <= dm) ? 1.0 : 0.0;
+	}
+	return sum * 0.25;
+}
+
+float spotLinearZ(float d, float zn, float zf) {
+	return (2.0 * zn * zf) / max(zf + zn - (d * 2.0 - 1.0) * (zf - zn), 0.0001);
+}
+
+float sampleSpotShadowPCF(int layer, vec2 uv, float sampleZ, float bias, float zn, float range) {
+	float invRes = 1.0 / float(max(uSpotRes, 1));
+	vec2 offsets[4] = vec2[4](
+		vec2(-0.5, -0.5) * invRes,
+		vec2( 0.5, -0.5) * invRes,
+		vec2(-0.5,  0.5) * invRes,
+		vec2( 0.5,  0.5) * invRes
+	);
+	float sum = 0.0;
+	for (int k = 0; k < 4; k++) {
+		float dm = textureLod(uSpotDepthArray, vec3(uv + offsets[k], float(layer)), 0.0).r;
+		float mapZ = spotLinearZ(dm, zn, range);
+		sum += (sampleZ - bias <= mapZ) ? 1.0 : 0.0;
+	}
+	return sum * 0.25;
+}
+
+vec4 sampleBakedVolume(int idx, vec3 uvw) {
+	if (idx == 0) return textureLod(uBakedTex0, uvw, 0.0);
+	if (idx == 1) return textureLod(uBakedTex1, uvw, 0.0);
+	if (idx == 2) return textureLod(uBakedTex2, uvw, 0.0);
+	return textureLod(uBakedTex3, uvw, 0.0);
+}
+
+void main() {
+	const vec2 corners[6] = vec2[6](
+		vec2(-1.0, -1.0),
+		vec2( 1.0, -1.0),
+		vec2( 1.0,  1.0),
+		vec2(-1.0, -1.0),
+		vec2( 1.0,  1.0),
+		vec2(-1.0,  1.0)
+	);
+	vec2 corner = corners[gl_VertexID];
+	vQuadUV = corner;
+
+	vec4 rnd = hash41(uint(gl_InstanceID) + 1u);
+	float boxSize = max(uDustBoxSize, 1.0);
+
+	vec3 swirl = vec3(
+		sin(uTime * uDustSwirlSpeed + rnd.y * 6.2831853 + rnd.w * 3.14),
+		cos(uTime * uDustSwirlSpeed * 0.83 + rnd.z * 6.2831853),
+		sin(uTime * uDustSwirlSpeed * 1.17 + rnd.x * 6.2831853)
+	) * uDustSwirlAmp;
+
+	vec3 drift = (uWind * uTime + swirl) / boxSize;
+	vec3 rel = fract(rnd.xyz + drift - uCamPos / boxSize) - 0.5;
+	vec3 worldPos = uCamPos + rel * boxSize;
+
+	float boxEdge = max(abs(rel.x), max(abs(rel.y), abs(rel.z)));
+	float boxFade = 1.0 - smoothstep(0.35, 0.5, boxEdge);
+
+	vec4 viewCenter = uViewMat * vec4(worldPos, 1.0);
+	vec4 clipCenter = uProj * viewCenter;
+	float distFromCam = length(worldPos - uCamPos);
+
+	if (boxFade <= 0.001 || viewCenter.z >= -0.05 || distFromCam >= uDustMaxDistance ||
+			abs(clipCenter.x) > clipCenter.w * 1.15 || abs(clipCenter.y) > clipCenter.w * 1.15 ||
+			clipCenter.z > clipCenter.w) {
+		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+		vColor = vec3(0.0);
+		vViewZ = 0.0;
+		vSoftRange = 0.05;
+		return;
+	}
+
+	float distFade = 1.0;
+	if (uDustDistanceFade > 0.001) {
+		float fadeStart = uDustMaxDistance * (1.0 - clamp(uDustDistanceFade, 0.0, 0.99));
+		distFade = 1.0 - smoothstep(fadeStart, uDustMaxDistance, distFromCam);
+	}
+
+	// Evaluate fog density & local volumes at mote position
+	float localDensity = uGlobalDensity;
+	if (uHeightFogEnabled != 0 && localDensity > 0.0) {
+		float hDiff = max(0.0, worldPos.y - uHeightFogBase);
+		localDensity *= exp(-uHeightFogFalloff * hDiff);
+	}
+	if (uNoiseEnabled != 0 && uNoiseStrength > 0.001 && localDensity > 0.0001) {
+		float n = fbm3D(worldPos * uNoiseScale + uNoiseOffset);
+		localDensity *= mix(1.0, n * 1.6, uNoiseStrength);
+	}
+	if (uFocusActive != 0) {
+		float fd = length(worldPos - uFocusPos) / max(uFocusRadius, 0.001);
+		if (fd < 1.0) {
+			float fEdge = max(0.0, 1.0 - uFocusFalloff);
+			float fw = (uFocusFalloff > 0.001) ? smoothstep(1.0, fEdge, fd) : 1.0;
+			localDensity *= mix(1.0, uFocusDensityMult, fw);
+		}
+	}
+
+	vec3 localAlbedo = uGlobalAlbedo;
+	for (int v = 0; v < uLocalCount; v++) {
+		LocalVolume lv = localVols[v];
+		vec4 wp4 = vec4(worldPos, 1.0);
+		vec3 pl = vec3(dot(lv.invRow0, wp4), dot(lv.invRow1, wp4), dot(lv.invRow2, wp4));
+
+		int shape = int(lv.params.x + 0.5);
+		float d = 1.0;
+		if (shape == 0) d = max(abs(pl.x), max(abs(pl.y), abs(pl.z)));
+		else if (shape == 1 || shape == 2) d = length(pl);
+		else if (shape == 3) d = max(length(pl.xz), abs(pl.y));
+		else {
+			float ty = clamp(0.5 - pl.y * 0.5, 0.0, 1.0);
+			d = max(length(pl.xz) / max(ty, 0.001), abs(pl.y));
+		}
+
+		if (d < 1.0) {
+			float falloff = lv.emissionFalloff.w;
+			float fade = (falloff > 0.001) ? smoothstep(1.0, max(0.0, 1.0 - falloff), d) : 1.0;
+			float vd = lv.albedoDensity.w * fade;
+			if (lv.params.z > 0.001) {
+				float vn = fbm3D(worldPos * lv.params.w + lv.noiseOffset.xyz);
+				vd *= mix(1.0, vn * 1.6, lv.params.z);
+			}
+
+			int bmode = int(lv.params.y + 0.5);
+			vec3 valb = lv.albedoDensity.rgb;
+			if (bmode == 0) {
+				localDensity += vd;
+				localAlbedo = mix(localAlbedo, valb, clamp(vd / max(localDensity, 0.0001), 0.0, 1.0));
+			} else if (bmode == 1) {
+				if (vd > localDensity) {
+					localDensity = vd;
+					localAlbedo = valb;
+				}
+			} else if (bmode == 2) {
+				localDensity *= mix(1.0, lv.albedoDensity.w, fade);
+			} else {
+				localDensity = max(0.0, localDensity - vd);
+			}
+		}
+	}
+
+	vec3 bakedRadiance = vec3(0.0);
+	float bakedDensity = 0.0;
+	for (int b = 0; b < uBakedCount; b++) {
+		BakedVolume bv = bakedVols[b];
+		vec4 wp4 = vec4(worldPos, 1.0);
+		vec3 uvw = vec3(dot(bv.invRow0, wp4), dot(bv.invRow1, wp4), dot(bv.invRow2, wp4));
+		if (uvw.x > 0.0 && uvw.x < 1.0 && uvw.y > 0.0 && uvw.y < 1.0 && uvw.z > 0.0 && uvw.z < 1.0) {
+			vec3 distEdge = abs(uvw - 0.5) * 2.0;
+			float maxE = max(distEdge.x, max(distEdge.y, distEdge.z));
+			float bFalloff = bv.params.y;
+			float bFade = (bFalloff > 0.001) ? smoothstep(1.0, max(0.0, 1.0 - bFalloff), maxE) : 1.0;
+			vec4 bSample = sampleBakedVolume(b, uvw);
+			float bd = max(0.0, bSample.a) * bv.tintDens.w * bFade;
+			bakedDensity += bd;
+			bakedRadiance += max(bSample.rgb, vec3(0.0)) * bv.tintDens.rgb * bv.params.x * bd;
+		}
+	}
+
+	float totalDensity = localDensity + bakedDensity;
+	float fogMask = mix(1.0, 1.0 - exp(-totalDensity * 12.0), uDustFollowFog);
+	if (fogMask <= 0.001) {
+		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+		vColor = vec3(0.0);
+		vViewZ = 0.0;
+		vSoftRange = 0.05;
+		return;
+	}
+
+	vec3 viewDir = normalize(worldPos - uCamPos);
+	vec3 directLit = vec3(0.0);
+
+	// Directional Lights
+	for (int d = 0; d < uDirCount; d++) {
+		DirLight dl = dirLights[d];
+		vec3 lDir = normalize(dl.dirBias.xyz);
+		vec3 lCol = dl.colorFlags.rgb;
+		float vis = 1.0;
+
+		vec4 lp = dl.vp * vec4(worldPos, 1.0);
+		vec3 uvd = (lp.xyz / lp.w) * 0.5 + 0.5;
+		bool inBox = (uvd.x >= 0.0 && uvd.x <= 1.0 && uvd.y >= 0.0 && uvd.y <= 1.0 && uvd.z >= 0.0 && uvd.z <= 1.0);
+		if (dl.colorFlags.w > 0.5 && inBox) {
+			float shad = sampleDirShadowPCF(d, uvd, dl.dirBias.w);
+			float edgeD = max(abs(uvd.x - 0.5), max(abs(uvd.y - 0.5), abs(uvd.z - 0.5))) * 2.0;
+			vis = mix(shad, 1.0, smoothstep(0.85, 1.0, edgeD));
+		}
+
+		if (d == 0 && uDir0HasProj != 0) {
+			vec2 puv = xformProjUV(uvd.xy, dl.projUV.xy, dl.projUV.zw, dl.projExtra.x);
+			if (dl.projExtra.y > 0.5) puv = fract(puv);
+			if (dl.projExtra.y > 0.5 || (puv.x >= 0.0 && puv.x <= 1.0 && puv.y >= 0.0 && puv.y <= 1.0)) {
+				vec4 gobo = textureLod(uDirProj0, puv, dl.projExtra.z);
+				if (uDir0ProjToLinear != 0) gobo.rgb = pow(max(gobo.rgb, vec3(0.0)), vec3(2.2));
+				lCol = mix(dl.projColor.rgb, lCol * gobo.rgb, gobo.a);
+			} else {
+				lCol = dl.projColor.rgb;
+			}
+		}
+
+		directLit += lCol * vis * hgPhase(dot(viewDir, lDir), uDustAnisotropy);
+	}
+
+	// Spot Lights
+	for (int s = 0; s < uSpotCount; s++) {
+		SpotLight sl = spotLights[s];
+		vec3 toLight = sl.posRange.xyz - worldPos;
+		float range = sl.posRange.w;
+		float dist = length(toLight);
+		if (dist >= range || dist <= 0.0001) continue;
+
+		vec3 lDir = toLight / dist;
+		vec3 spotFwd = normalize(sl.dirAtten.xyz);
+		float spotCutoff = sl.colorCone.w;
+		float spotAttenP = sl.params.x;
+
+		vec4 lp = sl.vp * vec4(worldPos, 1.0);
+		if (lp.w <= 0.001) continue;
+		vec3 ndcL = lp.xyz / lp.w;
+		vec3 uvd = ndcL * 0.5 + 0.5;
+		if (uvd.x < 0.0 || uvd.x > 1.0 || uvd.y < 0.0 || uvd.y > 1.0 || uvd.z < 0.0 || uvd.z > 1.0) continue;
+
+		float rim = 1.0;
+		if (sl.params.z > 0.5) {
+			vec2 suv = ndcL.xy;
+			if (max(abs(suv.x), abs(suv.y)) > 1.0) continue;
+			vec2 suv2 = suv * suv;
+			rim = max(0.0001, suv2.x + suv2.y - suv2.x * suv2.y);
+		} else {
+			float scos = dot(-lDir, spotFwd);
+			if (scos <= spotCutoff) continue;
+			rim = max(0.0001, (1.0 - scos) / max(1.0 - spotCutoff, 0.0001));
+		}
+
+		float distAtten = pow(max(1.0 - dist / range, 0.0), max(sl.dirAtten.w, 0.01));
+		float coneAtten = max(0.0, 1.0 - pow(rim, max(spotAttenP, 0.001)));
+		float atten = distAtten * coneAtten;
+		if (atten <= 0.0001) continue;
+
+		float vis = 1.0;
+		if (sl.params.w > 0.5) {
+			float zn = min(uSpotNearPlane, range * 0.25);
+			float sampleZ = dot(worldPos - sl.posRange.xyz, spotFwd);
+			float linBias = sl.params.y * (1.0 + sampleZ * 0.08);
+			vis = sampleSpotShadowPCF(s, uvd.xy, sampleZ, linBias, zn, range);
+		}
+
+		directLit += sl.colorCone.rgb * atten * vis * hgPhase(dot(viewDir, lDir), uDustAnisotropy);
+	}
+
+	// Omni Lights
+	for (int o = 0; o < uOmniCount; o++) {
+		OmniLight ol = omniLights[o];
+		float range = ol.posRange.w;
+		bool isSquare = (mod(ol.colorFlags.w, 2.0) > 0.5);
+		vec3 toL = ol.posRange.xyz - worldPos;
+		float dist = length(toL);
+		float evalD = isSquare ? max(abs(toL.x), max(abs(toL.y), abs(toL.z))) : dist;
+		if (evalD >= range || dist <= 0.0001) continue;
+
+		float atten = pow(max(1.0 - evalD / range, 0.0), max(ol.viewAtten.w, 0.01));
+		directLit += ol.colorFlags.rgb * atten * hgPhase(dot(viewDir, toL / dist), uDustAnisotropy);
+	}
+
+	vec3 moteLight = directLit + uAmbientColor * uDustAmbientAffect + bakedRadiance * 4.0;
+	float lumCheck = dot(moteLight, vec3(0.2126, 0.7152, 0.0722));
+	if (lumCheck <= 0.0002) {
+		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+		vColor = vec3(0.0);
+		vViewZ = 0.0;
+		vSoftRange = 0.05;
+		return;
+	}
+
+	float worldRadius = uDustSize * mix(0.6, 1.45, rnd.w);
+	float pxRadius = (worldRadius * uProj[1][1] / max(clipCenter.w, 0.0001)) * (uViewportSize.y * 0.5);
+	float minPx = 1.35;
+	float effRadius = worldRadius;
+	float areaAtten = 1.0;
+	if (pxRadius < minPx) {
+		effRadius = worldRadius * (minPx / max(pxRadius, 0.0001));
+		areaAtten = clamp((pxRadius / minPx) * (pxRadius / minPx), 0.0, 1.0);
+	}
+
+	float twinkle = 0.75 + 0.25 * sin(uTime * (1.5 + rnd.w * 2.5) + rnd.x * 62.8318);
+	float fogAtten = exp(-max(uGlobalDensity, 0.0) * distFromCam * 0.4);
+	float intensity = uDustBrightness * boxFade * distFade * fogMask * areaAtten * twinkle * fogAtten;
+
+	vec4 viewPos = viewCenter;
+	viewPos.xy += corner * effRadius;
+	gl_Position = uProj * viewPos;
+
+	vColor = uDustColor * localAlbedo * moteLight * intensity;
+	vViewZ = viewCenter.z;
+	vSoftRange = max(effRadius * 3.0, 0.05);
+}
+)GLSL";
+
+static const char *DUST_MOTES_FRAG_GLSL = R"GLSL(
+#version 430 core
+in vec2 vQuadUV;
+in vec3 vColor;
+in float vViewZ;
+in float vSoftRange;
+
+layout (location = 0) out vec4 outColor;
+
+uniform sampler2D uSceneDepthTex;
+uniform mat4 uInvProj;
+uniform vec2 uViewportSize;
+
+void main() {
+	float r2 = dot(vQuadUV, vQuadUV);
+	if (r2 >= 1.0) discard;
+
+	float falloff = 1.0 - r2;
+	falloff *= falloff;
+
+	ivec2 px = clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(uSceneDepthTex, 0) - 1);
+	float rawD = texelFetch(uSceneDepthTex, px, 0).r;
+	float softFade = 1.0;
+	if (rawD < 0.99999) {
+		vec2 suv = gl_FragCoord.xy / max(uViewportSize, vec2(1.0));
+		vec4 sceneVP = uInvProj * vec4(suv * 2.0 - 1.0, rawD * 2.0 - 1.0, 1.0);
+		float sceneZ = -sceneVP.z / sceneVP.w;
+		float moteZ = -vViewZ;
+		float diff = sceneZ - moteZ;
+		if (diff <= 0.0) discard;
+		softFade = smoothstep(0.0, vSoftRange, diff);
+	}
+
+	outColor = vec4(max(vColor, vec3(0.0)) * (falloff * softFade), 0.0);
+}
+)GLSL";
 
 } // namespace VolumetricsShaders
 

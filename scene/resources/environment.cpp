@@ -30,9 +30,116 @@
 
 #include "environment.h"
 
+#include "core/map.h"
+#include "core/os/mutex.h"
 #include "core/project_settings.h"
 #include "servers/visual_server.h"
 #include "texture.h"
+
+struct GlowStreaksConfig {
+	bool enabled = false;
+	int mode = 0;
+	float intensity = 0.5f;
+	float length = 0.5f;
+	float angle = 0.0f;
+	float chromatic = 0.15f;
+	float threshold = 0.0f;
+	Color color = Color(1.0f, 1.0f, 1.0f);
+};
+
+static Mutex s_glow_streaks_mutex;
+static Map<uint32_t, GlowStreaksConfig> s_glow_streaks_map;
+
+void godot_env_set_glow_streaks(uint32_t p_env_id, bool p_enabled, int p_mode, float p_intensity, float p_length, float p_angle, float p_chromatic, float p_threshold, const Color &p_color) {
+	MutexLock lock(s_glow_streaks_mutex);
+	GlowStreaksConfig cfg;
+	cfg.enabled = p_enabled;
+	cfg.mode = p_mode;
+	cfg.intensity = p_intensity;
+	cfg.length = p_length;
+	cfg.angle = p_angle;
+	cfg.chromatic = p_chromatic;
+	cfg.threshold = p_threshold;
+	cfg.color = p_color;
+	s_glow_streaks_map[p_env_id] = cfg;
+}
+
+void godot_env_erase_glow_streaks(uint32_t p_env_id) {
+	MutexLock lock(s_glow_streaks_mutex);
+	s_glow_streaks_map.erase(p_env_id);
+}
+
+bool godot_env_get_glow_streaks(uint32_t p_env_id, bool &r_enabled, int &r_mode, float &r_intensity, float &r_length, float &r_angle, float &r_chromatic, float &r_threshold, Color &r_color) {
+	MutexLock lock(s_glow_streaks_mutex);
+	const Map<uint32_t, GlowStreaksConfig>::Element *E = s_glow_streaks_map.find(p_env_id);
+	if (!E) {
+		return false;
+	}
+	const GlowStreaksConfig &cfg = E->get();
+	r_enabled = cfg.enabled;
+	r_mode = cfg.mode;
+	r_intensity = cfg.intensity;
+	r_length = cfg.length;
+	r_angle = cfg.angle;
+	r_chromatic = cfg.chromatic;
+	r_threshold = cfg.threshold;
+	r_color = cfg.color;
+	return true;
+}
+
+struct LensFlareConfig {
+	bool enabled = false;
+	float intensity = 1.0f;
+	float threshold = 1.5f;
+	int ghosts = 4;
+	float ghost_dispersal = 0.35f;
+	float halo_width = 0.45f;
+	float halo_intensity = 1.0f;
+	float chromatic = 0.5f;
+	Color color = Color(1.0f, 1.0f, 1.0f);
+};
+
+static Mutex s_lens_flare_mutex;
+static Map<uint32_t, LensFlareConfig> s_lens_flare_map;
+
+void godot_env_set_lens_flare(uint32_t p_env_id, bool p_enabled, float p_intensity, float p_threshold, int p_ghosts, float p_dispersal, float p_halo_width, float p_halo_intensity, float p_chromatic, const Color &p_color) {
+	MutexLock lock(s_lens_flare_mutex);
+	LensFlareConfig cfg;
+	cfg.enabled = p_enabled;
+	cfg.intensity = p_intensity;
+	cfg.threshold = p_threshold;
+	cfg.ghosts = p_ghosts;
+	cfg.ghost_dispersal = p_dispersal;
+	cfg.halo_width = p_halo_width;
+	cfg.halo_intensity = p_halo_intensity;
+	cfg.chromatic = p_chromatic;
+	cfg.color = p_color;
+	s_lens_flare_map[p_env_id] = cfg;
+}
+
+void godot_env_erase_lens_flare(uint32_t p_env_id) {
+	MutexLock lock(s_lens_flare_mutex);
+	s_lens_flare_map.erase(p_env_id);
+}
+
+bool godot_env_get_lens_flare(uint32_t p_env_id, bool &r_enabled, float &r_intensity, float &r_threshold, int &r_ghosts, float &r_dispersal, float &r_halo_width, float &r_halo_intensity, float &r_chromatic, Color &r_color) {
+	MutexLock lock(s_lens_flare_mutex);
+	const Map<uint32_t, LensFlareConfig>::Element *E = s_lens_flare_map.find(p_env_id);
+	if (!E) {
+		return false;
+	}
+	const LensFlareConfig &cfg = E->get();
+	r_enabled = cfg.enabled;
+	r_intensity = cfg.intensity;
+	r_threshold = cfg.threshold;
+	r_ghosts = cfg.ghosts;
+	r_dispersal = cfg.ghost_dispersal;
+	r_halo_width = cfg.halo_width;
+	r_halo_intensity = cfg.halo_intensity;
+	r_chromatic = cfg.chromatic;
+	r_color = cfg.color;
+	return true;
+}
 
 RID Environment::get_rid() const {
 	return environment;
@@ -302,6 +409,7 @@ void Environment::_validate_property(PropertyInfo &property) const {
 		"dof_blur_far_",
 		"dof_blur_near_",
 		"glow_",
+		"lens_flare_",
 		"adjustment_",
 		nullptr
 
@@ -327,6 +435,11 @@ void Environment::_validate_property(PropertyInfo &property) const {
 		}
 
 		prefixes++;
+	}
+
+	if (property.name.begins_with("glow_streaks_") && property.name != "glow_streaks_enabled" && !glow_streaks_enabled) {
+		property.usage = PROPERTY_USAGE_NOEDITOR | PROPERTY_USAGE_INTERNAL;
+		return;
 	}
 
 	if (VisualServer::get_singleton()->is_low_end()) {
@@ -624,6 +737,79 @@ Ref<Texture> Environment::get_glow_map() const {
 	return glow_map;
 }
 
+void Environment::set_glow_streaks_enabled(bool p_enabled) {
+	glow_streaks_enabled = p_enabled;
+	_update_glow_streaks();
+	_change_notify();
+}
+
+bool Environment::is_glow_streaks_enabled() const {
+	return glow_streaks_enabled;
+}
+
+void Environment::set_glow_streaks_mode(GlowStreakMode p_mode) {
+	glow_streaks_mode = p_mode;
+	_update_glow_streaks();
+}
+
+Environment::GlowStreakMode Environment::get_glow_streaks_mode() const {
+	return glow_streaks_mode;
+}
+
+void Environment::set_glow_streaks_intensity(float p_intensity) {
+	glow_streaks_intensity = p_intensity;
+	_update_glow_streaks();
+}
+
+float Environment::get_glow_streaks_intensity() const {
+	return glow_streaks_intensity;
+}
+
+void Environment::set_glow_streaks_length(float p_length) {
+	glow_streaks_length = p_length;
+	_update_glow_streaks();
+}
+
+float Environment::get_glow_streaks_length() const {
+	return glow_streaks_length;
+}
+
+void Environment::set_glow_streaks_angle(float p_angle) {
+	glow_streaks_angle = p_angle;
+	_update_glow_streaks();
+}
+
+float Environment::get_glow_streaks_angle() const {
+	return glow_streaks_angle;
+}
+
+void Environment::set_glow_streaks_chromatic(float p_chromatic) {
+	glow_streaks_chromatic = p_chromatic;
+	_update_glow_streaks();
+}
+
+float Environment::get_glow_streaks_chromatic() const {
+	return glow_streaks_chromatic;
+}
+
+void Environment::set_glow_streaks_threshold(float p_threshold) {
+	glow_streaks_threshold = p_threshold;
+	_update_glow_streaks();
+}
+
+float Environment::get_glow_streaks_threshold() const {
+	return glow_streaks_threshold;
+}
+
+void Environment::set_glow_streaks_color(const Color &p_color) {
+	glow_streaks_color = p_color;
+	_update_glow_streaks();
+}
+
+Color Environment::get_glow_streaks_color() const {
+	return glow_streaks_color;
+}
+
 void Environment::_update_glow() {
 	VS::get_singleton()->environment_set_glow(
 			environment,
@@ -649,6 +835,115 @@ void Environment::_update_glow_map() {
 	}
 
 	VS::get_singleton()->environment_set_glow_map(environment, _glow_map_strength, glow_map_rid);
+}
+
+void Environment::_update_glow_streaks() {
+	godot_env_set_glow_streaks(
+			environment.get_id(),
+			glow_streaks_enabled,
+			int(glow_streaks_mode),
+			glow_streaks_intensity,
+			glow_streaks_length,
+			glow_streaks_angle,
+			glow_streaks_chromatic,
+			glow_streaks_threshold,
+			glow_streaks_color);
+}
+
+void Environment::set_lens_flare_enabled(bool p_enabled) {
+	lens_flare_enabled = p_enabled;
+	_update_lens_flare();
+	_change_notify();
+}
+
+bool Environment::is_lens_flare_enabled() const {
+	return lens_flare_enabled;
+}
+
+void Environment::set_lens_flare_intensity(float p_intensity) {
+	lens_flare_intensity = p_intensity;
+	_update_lens_flare();
+}
+
+float Environment::get_lens_flare_intensity() const {
+	return lens_flare_intensity;
+}
+
+void Environment::set_lens_flare_threshold(float p_threshold) {
+	lens_flare_threshold = p_threshold;
+	_update_lens_flare();
+}
+
+float Environment::get_lens_flare_threshold() const {
+	return lens_flare_threshold;
+}
+
+void Environment::set_lens_flare_ghosts(int p_ghosts) {
+	lens_flare_ghosts = p_ghosts;
+	_update_lens_flare();
+}
+
+int Environment::get_lens_flare_ghosts() const {
+	return lens_flare_ghosts;
+}
+
+void Environment::set_lens_flare_ghost_dispersal(float p_dispersal) {
+	lens_flare_ghost_dispersal = p_dispersal;
+	_update_lens_flare();
+}
+
+float Environment::get_lens_flare_ghost_dispersal() const {
+	return lens_flare_ghost_dispersal;
+}
+
+void Environment::set_lens_flare_halo_width(float p_width) {
+	lens_flare_halo_width = p_width;
+	_update_lens_flare();
+}
+
+float Environment::get_lens_flare_halo_width() const {
+	return lens_flare_halo_width;
+}
+
+void Environment::set_lens_flare_halo_intensity(float p_intensity) {
+	lens_flare_halo_intensity = p_intensity;
+	_update_lens_flare();
+}
+
+float Environment::get_lens_flare_halo_intensity() const {
+	return lens_flare_halo_intensity;
+}
+
+void Environment::set_lens_flare_chromatic(float p_chromatic) {
+	lens_flare_chromatic = p_chromatic;
+	_update_lens_flare();
+}
+
+float Environment::get_lens_flare_chromatic() const {
+	return lens_flare_chromatic;
+}
+
+void Environment::set_lens_flare_color(const Color &p_color) {
+	lens_flare_color = p_color;
+	_update_lens_flare();
+}
+
+Color Environment::get_lens_flare_color() const {
+	return lens_flare_color;
+}
+
+void Environment::_update_lens_flare() {
+	godot_env_set_lens_flare(
+			environment.get_id(),
+			lens_flare_enabled,
+			lens_flare_intensity,
+			lens_flare_threshold,
+			lens_flare_ghosts,
+			lens_flare_ghost_dispersal,
+			lens_flare_halo_width,
+			lens_flare_halo_intensity,
+			lens_flare_chromatic,
+			lens_flare_color);
 }
 
 void Environment::set_dof_blur_far_enabled(bool p_enable) {
@@ -1158,6 +1453,30 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_glow_map", "mode"), &Environment::set_glow_map);
 	ClassDB::bind_method(D_METHOD("get_glow_map"), &Environment::get_glow_map);
 
+	ClassDB::bind_method(D_METHOD("set_glow_streaks_enabled", "enabled"), &Environment::set_glow_streaks_enabled);
+	ClassDB::bind_method(D_METHOD("is_glow_streaks_enabled"), &Environment::is_glow_streaks_enabled);
+
+	ClassDB::bind_method(D_METHOD("set_glow_streaks_mode", "mode"), &Environment::set_glow_streaks_mode);
+	ClassDB::bind_method(D_METHOD("get_glow_streaks_mode"), &Environment::get_glow_streaks_mode);
+
+	ClassDB::bind_method(D_METHOD("set_glow_streaks_intensity", "intensity"), &Environment::set_glow_streaks_intensity);
+	ClassDB::bind_method(D_METHOD("get_glow_streaks_intensity"), &Environment::get_glow_streaks_intensity);
+
+	ClassDB::bind_method(D_METHOD("set_glow_streaks_length", "length"), &Environment::set_glow_streaks_length);
+	ClassDB::bind_method(D_METHOD("get_glow_streaks_length"), &Environment::get_glow_streaks_length);
+
+	ClassDB::bind_method(D_METHOD("set_glow_streaks_angle", "angle"), &Environment::set_glow_streaks_angle);
+	ClassDB::bind_method(D_METHOD("get_glow_streaks_angle"), &Environment::get_glow_streaks_angle);
+
+	ClassDB::bind_method(D_METHOD("set_glow_streaks_chromatic", "chromatic"), &Environment::set_glow_streaks_chromatic);
+	ClassDB::bind_method(D_METHOD("get_glow_streaks_chromatic"), &Environment::get_glow_streaks_chromatic);
+
+	ClassDB::bind_method(D_METHOD("set_glow_streaks_threshold", "threshold"), &Environment::set_glow_streaks_threshold);
+	ClassDB::bind_method(D_METHOD("get_glow_streaks_threshold"), &Environment::get_glow_streaks_threshold);
+
+	ClassDB::bind_method(D_METHOD("set_glow_streaks_color", "color"), &Environment::set_glow_streaks_color);
+	ClassDB::bind_method(D_METHOD("get_glow_streaks_color"), &Environment::get_glow_streaks_color);
+
 	ADD_GROUP("Glow", "glow_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glow_enabled"), "set_glow_enabled", "is_glow_enabled");
 	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "glow_levels/1"), "set_glow_level", "is_glow_level_enabled", 0);
@@ -1179,6 +1498,52 @@ void Environment::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glow_high_quality"), "set_glow_high_quality", "is_glow_high_quality_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::REAL, "glow_map_strength", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), "set_glow_map_strength", "get_glow_map_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "glow_map", PROPERTY_HINT_RESOURCE_TYPE, "Texture"), "set_glow_map", "get_glow_map");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glow_streaks_enabled"), "set_glow_streaks_enabled", "is_glow_streaks_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "glow_streaks_mode", PROPERTY_HINT_ENUM, "Anamorphic,Cross (4-Way),Star (6-Way),Star (8-Way)"), "set_glow_streaks_mode", "get_glow_streaks_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "glow_streaks_intensity", PROPERTY_HINT_RANGE, "0.0,4.0,0.01"), "set_glow_streaks_intensity", "get_glow_streaks_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "glow_streaks_length", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), "set_glow_streaks_length", "get_glow_streaks_length");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "glow_streaks_angle", PROPERTY_HINT_RANGE, "-180.0,180.0,0.1"), "set_glow_streaks_angle", "get_glow_streaks_angle");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "glow_streaks_chromatic", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), "set_glow_streaks_chromatic", "get_glow_streaks_chromatic");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "glow_streaks_threshold", PROPERTY_HINT_RANGE, "0.0,4.0,0.01"), "set_glow_streaks_threshold", "get_glow_streaks_threshold");
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "glow_streaks_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_glow_streaks_color", "get_glow_streaks_color");
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_enabled", "enabled"), &Environment::set_lens_flare_enabled);
+	ClassDB::bind_method(D_METHOD("is_lens_flare_enabled"), &Environment::is_lens_flare_enabled);
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_intensity", "intensity"), &Environment::set_lens_flare_intensity);
+	ClassDB::bind_method(D_METHOD("get_lens_flare_intensity"), &Environment::get_lens_flare_intensity);
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_threshold", "threshold"), &Environment::set_lens_flare_threshold);
+	ClassDB::bind_method(D_METHOD("get_lens_flare_threshold"), &Environment::get_lens_flare_threshold);
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_ghosts", "ghosts"), &Environment::set_lens_flare_ghosts);
+	ClassDB::bind_method(D_METHOD("get_lens_flare_ghosts"), &Environment::get_lens_flare_ghosts);
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_ghost_dispersal", "dispersal"), &Environment::set_lens_flare_ghost_dispersal);
+	ClassDB::bind_method(D_METHOD("get_lens_flare_ghost_dispersal"), &Environment::get_lens_flare_ghost_dispersal);
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_halo_width", "width"), &Environment::set_lens_flare_halo_width);
+	ClassDB::bind_method(D_METHOD("get_lens_flare_halo_width"), &Environment::get_lens_flare_halo_width);
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_halo_intensity", "intensity"), &Environment::set_lens_flare_halo_intensity);
+	ClassDB::bind_method(D_METHOD("get_lens_flare_halo_intensity"), &Environment::get_lens_flare_halo_intensity);
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_chromatic", "chromatic"), &Environment::set_lens_flare_chromatic);
+	ClassDB::bind_method(D_METHOD("get_lens_flare_chromatic"), &Environment::get_lens_flare_chromatic);
+
+	ClassDB::bind_method(D_METHOD("set_lens_flare_color", "color"), &Environment::set_lens_flare_color);
+	ClassDB::bind_method(D_METHOD("get_lens_flare_color"), &Environment::get_lens_flare_color);
+
+	ADD_GROUP("Lens Flare", "lens_flare_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lens_flare_enabled"), "set_lens_flare_enabled", "is_lens_flare_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "lens_flare_intensity", PROPERTY_HINT_RANGE, "0.0,8.0,0.01"), "set_lens_flare_intensity", "get_lens_flare_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "lens_flare_threshold", PROPERTY_HINT_RANGE, "0.0,8.0,0.01"), "set_lens_flare_threshold", "get_lens_flare_threshold");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "lens_flare_ghosts", PROPERTY_HINT_RANGE, "0,8,1"), "set_lens_flare_ghosts", "get_lens_flare_ghosts");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "lens_flare_ghost_dispersal", PROPERTY_HINT_RANGE, "0.05,1.5,0.01"), "set_lens_flare_ghost_dispersal", "get_lens_flare_ghost_dispersal");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "lens_flare_halo_width", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), "set_lens_flare_halo_width", "get_lens_flare_halo_width");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "lens_flare_halo_intensity", PROPERTY_HINT_RANGE, "0.0,4.0,0.01"), "set_lens_flare_halo_intensity", "get_lens_flare_halo_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "lens_flare_chromatic", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), "set_lens_flare_chromatic", "get_lens_flare_chromatic");
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "lens_flare_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_lens_flare_color", "get_lens_flare_color");
 
 	ClassDB::bind_method(D_METHOD("set_adjustment_enable", "enabled"), &Environment::set_adjustment_enable);
 	ClassDB::bind_method(D_METHOD("is_adjustment_enabled"), &Environment::is_adjustment_enabled);
@@ -1216,6 +1581,11 @@ void Environment::_bind_methods() {
 	BIND_ENUM_CONSTANT(GLOW_BLEND_MODE_SOFTLIGHT);
 	BIND_ENUM_CONSTANT(GLOW_BLEND_MODE_REPLACE);
 
+	BIND_ENUM_CONSTANT(GLOW_STREAK_ANAMORPHIC);
+	BIND_ENUM_CONSTANT(GLOW_STREAK_CROSS);
+	BIND_ENUM_CONSTANT(GLOW_STREAK_STAR_6);
+	BIND_ENUM_CONSTANT(GLOW_STREAK_STAR_8);
+
 	BIND_ENUM_CONSTANT(TONE_MAPPER_LINEAR);
 	BIND_ENUM_CONSTANT(TONE_MAPPER_REINHARDT);
 	BIND_ENUM_CONSTANT(TONE_MAPPER_FILMIC);
@@ -1246,6 +1616,7 @@ Environment::Environment() :
 		ssao_quality(SSAO_QUALITY_MEDIUM),
 		ssao_type(SSAO_TYPE_SSAO),
 		glow_blend_mode(GLOW_BLEND_MODE_ADDITIVE),
+		glow_streaks_mode(GLOW_STREAK_ANAMORPHIC),
 		dof_blur_far_quality(DOF_BLUR_QUALITY_LOW),
 		dof_blur_near_quality(DOF_BLUR_QUALITY_LOW) {
 	environment = RID_PRIME(VS::get_singleton()->environment_create());
@@ -1314,6 +1685,27 @@ Environment::Environment() :
 	glow_high_quality = false;
 	glow_map_strength = 0.8f;
 
+	glow_streaks_enabled = false;
+	glow_streaks_mode = GLOW_STREAK_ANAMORPHIC;
+	glow_streaks_intensity = 0.5f;
+	glow_streaks_length = 0.5f;
+	glow_streaks_angle = 0.0f;
+	glow_streaks_chromatic = 0.15f;
+	glow_streaks_threshold = 0.0f;
+	glow_streaks_color = Color(1.0f, 1.0f, 1.0f);
+	_update_glow_streaks();
+
+	lens_flare_enabled = false;
+	lens_flare_intensity = 1.0f;
+	lens_flare_threshold = 1.5f;
+	lens_flare_ghosts = 4;
+	lens_flare_ghost_dispersal = 0.35f;
+	lens_flare_halo_width = 0.45f;
+	lens_flare_halo_intensity = 1.0f;
+	lens_flare_chromatic = 0.5f;
+	lens_flare_color = Color(1.0f, 1.0f, 1.0f);
+	_update_lens_flare();
+
 	dof_blur_far_enabled = false;
 	dof_blur_far_distance = 10;
 	dof_blur_far_transition = 5;
@@ -1350,5 +1742,7 @@ Environment::Environment() :
 }
 
 Environment::~Environment() {
+	godot_env_erase_glow_streaks(environment.get_id());
+	godot_env_erase_lens_flare(environment.get_id());
 	VS::get_singleton()->free(environment);
 }

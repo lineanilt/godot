@@ -138,8 +138,6 @@ void CSGShape::_make_dirty(bool p_parent_removing) {
 
 	if (!is_root_shape()) {
 		parent_shape->_make_dirty();
-	} else if (!dirty) {
-		call_deferred("_update_shape");
 	}
 
 	dirty = true;
@@ -153,13 +151,45 @@ CSGBrush *CSGShape::_get_brush() {
 		brush = nullptr;
 
 		CSGBrush *n = _build_brush();
+		if (n && n->faces.empty()) {
+			memdelete(n);
+			n = nullptr;
+		}
+
+		Vector<CSGBrush *> union_queue;
+		if (n) {
+			union_queue.push_back(n);
+			n = nullptr;
+		}
+
+		auto flush_unions = [&]() {
+			if (union_queue.empty()) {
+				return;
+			}
+			while (union_queue.size() > 1) {
+				Vector<CSGBrush *> next_level;
+				next_level.resize((union_queue.size() + 1) / 2);
+				int out_idx = 0;
+				for (int j = 0; j + 1 < union_queue.size(); j += 2) {
+					CSGBrush *merged = memnew(CSGBrush);
+					CSGBrushOperation bop;
+					bop.merge_brushes(CSGBrushOperation::OPERATION_UNION, *union_queue[j], *union_queue[j + 1], *merged, snap);
+					memdelete(union_queue[j]);
+					memdelete(union_queue[j + 1]);
+					next_level.write[out_idx++] = merged;
+				}
+				if (union_queue.size() & 1) {
+					next_level.write[out_idx++] = union_queue[union_queue.size() - 1];
+				}
+				union_queue = next_level;
+			}
+			n = union_queue[0];
+			union_queue.clear();
+		};
 
 		for (int i = 0; i < get_child_count(); i++) {
 			CSGShape *child = Object::cast_to<CSGShape>(get_child(i));
-			if (!child) {
-				continue;
-			}
-			if (!child->is_visible()) {
+			if (!child || !child->is_visible()) {
 				continue;
 			}
 
@@ -167,33 +197,49 @@ CSGBrush *CSGShape::_get_brush() {
 			if (!n2) {
 				continue;
 			}
-			if (!n) {
-				n = memnew(CSGBrush);
 
-				n->copy_from(*n2, child->get_transform());
+			CSGShape::Operation op = child->get_operation();
+			if (n2->faces.empty()) {
+				if (op == CSGShape::OPERATION_INTERSECTION) {
+					flush_unions();
+					if (n) {
+						memdelete(n);
+						n = nullptr;
+					}
+				}
+				continue;
+			}
 
+			if (op == CSGShape::OPERATION_UNION) {
+				CSGBrush *nn2 = memnew(CSGBrush);
+				nn2->copy_from(*n2, child->get_transform());
+				union_queue.push_back(nn2);
 			} else {
+				flush_unions();
+				if (!n) {
+					continue;
+				}
+
 				CSGBrush *nn = memnew(CSGBrush);
 				CSGBrush *nn2 = memnew(CSGBrush);
 				nn2->copy_from(*n2, child->get_transform());
 
 				CSGBrushOperation bop;
-
-				switch (child->get_operation()) {
-					case CSGShape::OPERATION_UNION:
-						bop.merge_brushes(CSGBrushOperation::OPERATION_UNION, *n, *nn2, *nn, snap);
-						break;
-					case CSGShape::OPERATION_INTERSECTION:
-						bop.merge_brushes(CSGBrushOperation::OPERATION_INTERSECTION, *n, *nn2, *nn, snap);
-						break;
-					case CSGShape::OPERATION_SUBTRACTION:
-						bop.merge_brushes(CSGBrushOperation::OPERATION_SUBTRACTION, *n, *nn2, *nn, snap);
-						break;
+				if (op == CSGShape::OPERATION_INTERSECTION) {
+					bop.merge_brushes(CSGBrushOperation::OPERATION_INTERSECTION, *n, *nn2, *nn, snap);
+				} else {
+					bop.merge_brushes(CSGBrushOperation::OPERATION_SUBTRACTION, *n, *nn2, *nn, snap);
 				}
 				memdelete(n);
 				memdelete(nn2);
-				n = nn;
+				union_queue.push_back(nn);
 			}
+		}
+
+		flush_unions();
+
+		if (!n) {
+			n = memnew(CSGBrush);
 		}
 
 		if (n) {
@@ -293,12 +339,14 @@ void CSGShape::_update_shape() {
 		face_count.write[i] = 0;
 	}
 
+	bool has_smooth = false;
 	for (int i = 0; i < n->faces.size(); i++) {
 		int mat = n->faces[i].material;
 		ERR_CONTINUE(mat < -1 || mat >= face_count.size());
 		int idx = mat == -1 ? face_count.size() - 1 : mat;
 
 		if (n->faces[i].smooth) {
+			has_smooth = true;
 			Plane p(n->faces[i].vertices[0], n->faces[i].vertices[1], n->faces[i].vertices[2]);
 
 			for (int j = 0; j < 3; j++) {
@@ -364,7 +412,7 @@ void CSGShape::_update_shape() {
 
 				Vector3 normal = p.normal;
 
-				if (n->faces[i].smooth && vec_map.lookup(v, normal)) {
+				if (has_smooth && n->faces[i].smooth && vec_map.lookup(v, normal)) {
 					normal.normalize();
 				}
 

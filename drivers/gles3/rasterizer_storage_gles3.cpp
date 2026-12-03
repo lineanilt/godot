@@ -336,6 +336,9 @@
 #ifndef GL_TOP_LEVEL_ARRAY_STRIDE
 #define GL_TOP_LEVEL_ARRAY_STRIDE 0x930D
 #endif
+#ifndef GL_TRANSFORM_FEEDBACK_VARYINGS
+#define GL_TRANSFORM_FEEDBACK_VARYINGS 0x8C83
+#endif
 
 #ifndef APIENTRY
 #define APIENTRY
@@ -2549,7 +2552,14 @@ void RasterizerStorageGLES3::shader_set_code(RID p_shader, const String &p_code)
 	if (shader->is_raw_glsl) {
 		shader->is_raw_glsl = false;
 		if (shader->raw_program) {
-			glDeleteProgram(shader->raw_program);
+			if (shader->raw_is_gl43) {
+				SharedGL43Context::ScopedScope gl43;
+				if (gl43.is_active()) {
+					glDeleteProgram(shader->raw_program);
+				}
+			} else {
+				glDeleteProgram(shader->raw_program);
+			}
 			shader->raw_program = 0;
 		}
 		if (shader->raw_compute_program) {
@@ -2559,6 +2569,14 @@ void RasterizerStorageGLES3::shader_set_code(RID p_shader, const String &p_code)
 			}
 			shader->raw_compute_program = 0;
 		}
+		shader->raw_is_gl43 = false;
+		shader->raw_has_tessellation = false;
+		shader->raw_patch_vertices = 3;
+		shader->raw_tf_prim = GL_TRIANGLES;
+		shader->raw_tf_max_mb = 16;
+		shader->raw_tf_rasterizer_discard = false;
+		shader->raw_tf_attribs.clear();
+		shader->raw_tf_stride = 0;
 		shader->raw_compute_valid = false;
 		shader->raw_uniforms.clear();
 		shader->raw_compute_uniforms.clear();
@@ -2640,7 +2658,14 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 		p_shader->ubo_offsets.clear();
 
 		if (p_shader->raw_program) {
-			glDeleteProgram(p_shader->raw_program);
+			if (p_shader->raw_is_gl43) {
+				SharedGL43Context::ScopedScope gl43;
+				if (gl43.is_active()) {
+					glDeleteProgram(p_shader->raw_program);
+				}
+			} else {
+				glDeleteProgram(p_shader->raw_program);
+			}
 			p_shader->raw_program = 0;
 		}
 		if (p_shader->raw_compute_program) {
@@ -2650,6 +2675,14 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 			}
 			p_shader->raw_compute_program = 0;
 		}
+		p_shader->raw_is_gl43 = false;
+		p_shader->raw_has_tessellation = false;
+		p_shader->raw_patch_vertices = 3;
+		p_shader->raw_tf_prim = GL_TRIANGLES;
+		p_shader->raw_tf_max_mb = 16;
+		p_shader->raw_tf_rasterizer_discard = false;
+		p_shader->raw_tf_attribs.clear();
+		p_shader->raw_tf_stride = 0;
 
 		p_shader->spatial.blend_mode = Shader::Spatial::BLEND_MODE_MIX;
 		p_shader->spatial.depth_draw_mode = Shader::Spatial::DEPTH_DRAW_OPAQUE;
@@ -2687,20 +2720,30 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 			return;
 		}
 
-		// Parse optional `// render_mode ...`, `// compute_* ...` directives and split [compute] / [vertex] / [fragment]
+		// Parse optional `// render_mode ...`, `// patch_vertices ...`, `// compute_* ...` directives and split sections
 		Vector<Pair<int, String>> shared_lines;
 		Vector<Pair<int, String>> vert_lines;
 		Vector<Pair<int, String>> frag_lines;
 		Vector<Pair<int, String>> comp_lines;
+		Vector<Pair<int, String>> tcs_lines;
+		Vector<Pair<int, String>> tes_lines;
+		Vector<Pair<int, String>> geom_lines;
 		Vector<Pair<int, String>> all_lines;
 		bool has_vertex_tag = false;
 		bool has_fragment_tag = false;
 		bool has_compute_tag = false;
+		bool has_tcs_tag = false;
+		bool has_tes_tag = false;
+		bool has_geom_tag = false;
+		bool force_gl43_gfx = false;
 		bool has_sections = false;
 		int vert_tag_line = 1;
 		int frag_tag_line = 1;
 		int comp_tag_line = 1;
-		int current_section = 0; // 0 = shared, 1 = vertex, 2 = fragment, 3 = compute
+		int tcs_tag_line = 1;
+		int tes_tag_line = 1;
+		int geom_tag_line = 1;
+		int current_section = 0; // 0 = shared, 1 = vertex, 2 = fragment, 3 = compute, 4 = tcs, 5 = tes, 6 = geometry
 
 		Vector<String> lines = p_shader->code.split("\n");
 		for (int li = 0; li < lines.size(); li++) {
@@ -2729,6 +2772,27 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 				current_section = 3;
 				continue;
 			}
+			if (trimmed == "[tess_control]") {
+				has_sections = true;
+				has_tcs_tag = true;
+				tcs_tag_line = orig_line_num;
+				current_section = 4;
+				continue;
+			}
+			if (trimmed == "[tess_eval]") {
+				has_sections = true;
+				has_tes_tag = true;
+				tes_tag_line = orig_line_num;
+				current_section = 5;
+				continue;
+			}
+			if (trimmed == "[geometry]") {
+				has_sections = true;
+				has_geom_tag = true;
+				geom_tag_line = orig_line_num;
+				current_section = 6;
+				continue;
+			}
 
 			if (trimmed.begins_with("//")) {
 				String comment = trimmed.substr(2).strip_edges();
@@ -2750,6 +2814,20 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 						else if (m == "depth_test_disable") p_shader->spatial.no_depth_test = true;
 						else if (m == "transparent") p_shader->spatial.uses_alpha = true;
 					}
+				} else if (comment.begins_with("patch_vertices")) {
+					String arg_str = comment.substr(14).strip_edges().trim_suffix(";");
+					if (arg_str.is_valid_integer()) {
+						p_shader->raw_patch_vertices = CLAMP(arg_str.to_int(), 1, 32);
+					}
+				} else if (comment.begins_with("tess_feedback_mb")) {
+					String arg_str = comment.substr(16).strip_edges().trim_suffix(";");
+					if (arg_str.is_valid_integer()) {
+						p_shader->raw_tf_max_mb = CLAMP(arg_str.to_int(), 1, 256);
+					}
+				} else if (comment.trim_suffix(";") == "rasterizer_discard") {
+					p_shader->raw_tf_rasterizer_discard = true;
+				} else if (comment.trim_suffix(";") == "gl43") {
+					force_gl43_gfx = true;
 				} else if (comment.begins_with("compute_groups")) {
 					String arg_str = comment.substr(14).strip_edges().trim_suffix(";");
 					Vector<String> parts = arg_str.split(",", false);
@@ -2800,8 +2878,14 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 				vert_lines.push_back(entry);
 			} else if (current_section == 2) {
 				frag_lines.push_back(entry);
-			} else {
+			} else if (current_section == 3) {
 				comp_lines.push_back(entry);
+			} else if (current_section == 4) {
+				tcs_lines.push_back(entry);
+			} else if (current_section == 5) {
+				tes_lines.push_back(entry);
+			} else {
+				geom_lines.push_back(entry);
 			}
 		}
 
@@ -2870,7 +2954,7 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 			return out;
 		};
 
-		auto prepare_compute_src = [](const Vector<Pair<int, String>> &p_lines, Vector<int> &r_line_map) -> String {
+		auto prepare_gl43_stage_src = [](const Vector<Pair<int, String>> &p_lines, const String &p_define, Vector<int> &r_line_map) -> String {
 			r_line_map.clear();
 			String ver_line;
 			int ver_orig_line = 1;
@@ -2901,14 +2985,20 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 				r_line_map.push_back(ver_orig_line);
 			}
 
-			out += "#define COMPUTE\n";
-			r_line_map.push_back(ver_orig_line);
+			if (!p_define.empty()) {
+				out += "#define " + p_define + "\n";
+				r_line_map.push_back(ver_orig_line);
+			}
 
 			for (int i = 0; i < body.size(); i++) {
 				out += body[i].second + "\n";
 				r_line_map.push_back(body[i].first);
 			}
 			return out;
+		};
+
+		auto prepare_compute_src = [&](const Vector<Pair<int, String>> &p_lines, Vector<int> &r_line_map) -> String {
+			return prepare_gl43_stage_src(p_lines, "COMPUTE", r_line_map);
 		};
 
 		auto extract_gl_line_col = [](const String &p_log, const Vector<int> &p_line_map, int &r_line_0based, int &r_col_0based) {
@@ -3003,23 +3093,70 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 
 		bool has_graphics = false;
 		bool has_compute = false;
+		bool has_tess = false;
+		bool use_gl43_gfx = force_gl43_gfx;
 		String vert_src;
+		String tcs_src;
+		String tes_src;
+		String geom_src;
 		String frag_src;
 		String comp_src;
 		Vector<int> vert_line_map;
+		Vector<int> tcs_line_map;
+		Vector<int> tes_line_map;
+		Vector<int> geom_line_map;
 		Vector<int> frag_line_map;
 		Vector<int> comp_line_map;
 
 		if (has_sections) {
+			if (has_tcs_tag && !has_non_empty(tcs_lines)) {
+				String msg = "GLSLShader: [tess_control] section must be non-empty.";
+				ERR_PRINT(msg);
+				record_error(msg, MAX(0, tcs_tag_line - 1), 0);
+			}
+			if (has_tes_tag && !has_non_empty(tes_lines)) {
+				String msg = "GLSLShader: [tess_eval] section must be non-empty.";
+				ERR_PRINT(msg);
+				record_error(msg, MAX(0, tes_tag_line - 1), 0);
+			}
+			if (has_geom_tag && !has_non_empty(geom_lines)) {
+				String msg = "GLSLShader: [geometry] section must be non-empty.";
+				ERR_PRINT(msg);
+				record_error(msg, MAX(0, geom_tag_line - 1), 0);
+			}
+			if (has_tcs_tag && (!has_tes_tag || !has_non_empty(tes_lines))) {
+				String msg = "GLSLShader: [tess_control] requires a non-empty [tess_eval] section.";
+				ERR_PRINT(msg);
+				record_error(msg, MAX(0, tcs_tag_line - 1), 0);
+			}
+			if ((has_tcs_tag || has_tes_tag || has_geom_tag) && (!has_vertex_tag || !has_fragment_tag)) {
+				String msg = "GLSLShader: Tessellation and geometry stages require both [vertex] and [fragment] sections.";
+				ERR_PRINT(msg);
+				int err_l = has_tcs_tag ? tcs_tag_line : (has_tes_tag ? tes_tag_line : geom_tag_line);
+				record_error(msg, MAX(0, err_l - 1), 0);
+			}
+
 			if (has_vertex_tag || has_fragment_tag) {
 				if (!has_non_empty(vert_lines) || !has_non_empty(frag_lines)) {
 					String msg = "GLSLShader: Both [vertex] and [fragment] sections must be non-empty.";
 					ERR_PRINT(msg);
 					record_error(msg, MAX(0, (!has_non_empty(vert_lines) ? vert_tag_line : frag_tag_line) - 1), 0);
-				} else {
+				} else if (combined_error.empty()) {
 					has_graphics = true;
-					vert_src = prepare_stage_src(join_lines(shared_lines, vert_lines), "VERTEX", vert_line_map);
-					frag_src = prepare_stage_src(join_lines(shared_lines, frag_lines), "FRAGMENT", frag_line_map);
+					has_tess = has_tes_tag;
+					if (has_tcs_tag || has_tes_tag || has_geom_tag) {
+						use_gl43_gfx = true;
+					}
+					if (use_gl43_gfx) {
+						vert_src = prepare_gl43_stage_src(join_lines(shared_lines, vert_lines), "VERTEX", vert_line_map);
+						if (has_tcs_tag) tcs_src = prepare_gl43_stage_src(join_lines(shared_lines, tcs_lines), "TESS_CONTROL", tcs_line_map);
+						if (has_tes_tag) tes_src = prepare_gl43_stage_src(join_lines(shared_lines, tes_lines), "TESS_EVAL", tes_line_map);
+						if (has_geom_tag) geom_src = prepare_gl43_stage_src(join_lines(shared_lines, geom_lines), "GEOMETRY", geom_line_map);
+						frag_src = prepare_gl43_stage_src(join_lines(shared_lines, frag_lines), "FRAGMENT", frag_line_map);
+					} else {
+						vert_src = prepare_stage_src(join_lines(shared_lines, vert_lines), "VERTEX", vert_line_map);
+						frag_src = prepare_stage_src(join_lines(shared_lines, frag_lines), "FRAGMENT", frag_line_map);
+					}
 				}
 			}
 			if (has_compute_tag) {
@@ -3040,12 +3177,17 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 				comp_src = prepare_compute_src(all_lines, comp_line_map);
 			} else {
 				has_graphics = true;
-				vert_src = prepare_stage_src(all_lines, "VERTEX", vert_line_map);
-				frag_src = prepare_stage_src(all_lines, "FRAGMENT", frag_line_map);
+				if (use_gl43_gfx) {
+					vert_src = prepare_gl43_stage_src(all_lines, "VERTEX", vert_line_map);
+					frag_src = prepare_gl43_stage_src(all_lines, "FRAGMENT", frag_line_map);
+				} else {
+					vert_src = prepare_stage_src(all_lines, "VERTEX", vert_line_map);
+					frag_src = prepare_stage_src(all_lines, "FRAGMENT", frag_line_map);
+				}
 			}
 		}
 
-		if (!has_graphics && !has_compute) {
+		if ((!has_graphics && !has_compute) || !combined_error.empty()) {
 			notify_raw_compile(combined_error, first_err_line, first_err_col);
 			return;
 		}
@@ -3074,34 +3216,153 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 			return sh;
 		};
 
+		Vector<String> detected_tf_varyings;
+		GLenum detected_tf_prim = GL_TRIANGLES;
+		if (has_graphics && use_gl43_gfx) {
+			const String &last_pre_frag = !geom_src.empty() ? geom_src : (!tes_src.empty() ? tes_src : vert_src);
+			// Strip GLSL comments before scanning for `out ... tf_*;`
+			String clean;
+			bool in_block = false;
+			Vector<String> lns = last_pre_frag.split("\n");
+			for (int i = 0; i < lns.size(); i++) {
+				String s = lns[i];
+				int pos = 0;
+				String out_line;
+				while (pos < s.length()) {
+					if (in_block) {
+						int end = s.find("*/", pos);
+						if (end == -1) { pos = s.length(); break; }
+						pos = end + 2;
+						in_block = false;
+					} else if (pos + 1 < s.length() && s[pos] == '/' && s[pos + 1] == '/') {
+						break;
+					} else if (pos + 1 < s.length() && s[pos] == '/' && s[pos + 1] == '*') {
+						in_block = true;
+						pos += 2;
+					} else {
+						out_line += s[pos++];
+					}
+				}
+				clean += out_line + "\n";
+			}
+
+			if (!geom_src.empty()) {
+				if (clean.find("points") != -1 && clean.find("triangle_strip") == -1 && clean.find("line_strip") == -1) {
+					detected_tf_prim = GL_POINTS;
+				} else if (clean.find("line_strip") != -1 && clean.find("triangle_strip") == -1) {
+					detected_tf_prim = GL_LINES;
+				}
+			} else if (!tes_src.empty()) {
+				if (clean.find("point_mode") != -1) {
+					detected_tf_prim = GL_POINTS;
+				} else if (clean.find("isolines") != -1) {
+					detected_tf_prim = GL_LINES;
+				}
+			}
+
+			static const char *tf_candidates[6] = { "tf_vertex", "tf_normal", "tf_tangent", "tf_color", "tf_uv", "tf_uv2" };
+			Vector<String> stmts = clean.split(";");
+			for (int ci = 0; ci < 6; ci++) {
+				String target = tf_candidates[ci];
+				for (int si = 0; si < stmts.size(); si++) {
+					String st = stmts[si];
+					if (st.find("out") == -1 || st.find(target) == -1) {
+						continue;
+					}
+					// Tokenize identifiers to avoid partial substring matches
+					bool has_out = false;
+					bool has_var = false;
+					String tok;
+					for (int k = 0; k <= st.length(); k++) {
+						CharType ch = (k < st.length()) ? st[k] : ' ';
+						bool is_id = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+						if (is_id) {
+							tok += ch;
+						} else if (!tok.empty()) {
+							if (tok == "out") has_out = true;
+							else if (tok == target) has_var = true;
+							tok = String();
+						}
+					}
+					if (has_out && has_var) {
+						detected_tf_varyings.push_back(target);
+						break;
+					}
+				}
+			}
+		}
+
 		GLuint gfx_prog = 0;
 		bool gfx_failed = false;
 		if (has_graphics) {
-			GLuint vs = compile_stage(GL_VERTEX_SHADER, vert_src, "vertex", vert_line_map);
-			GLuint fs = compile_stage(GL_FRAGMENT_SHADER, frag_src, "fragment", frag_line_map);
-			if (!vs || !fs) {
-				if (vs) glDeleteShader(vs);
-				if (fs) glDeleteShader(fs);
-				gfx_failed = true;
-			} else {
-				gfx_prog = glCreateProgram();
-				glAttachShader(gfx_prog, vs);
-				glAttachShader(gfx_prog, fs);
-				glLinkProgram(gfx_prog);
-				glDeleteShader(vs);
-				glDeleteShader(fs);
-
-				GLint link_ok = 0;
-				glGetProgramiv(gfx_prog, GL_LINK_STATUS, &link_ok);
-				if (!link_ok) {
-					char log_buf[4096];
-					glGetProgramInfoLog(gfx_prog, sizeof(log_buf), nullptr, log_buf);
-					String raw_log = String::utf8(log_buf).strip_edges();
-					ERR_PRINT(String("GLSLShader link error:\n") + raw_log);
-					record_error(String("GLSLShader link error: ") + first_error_summary(raw_log), 0, 0);
-					glDeleteProgram(gfx_prog);
-					gfx_prog = 0;
+			if (use_gl43_gfx) {
+				SharedGL43Context::ScopedScope gl43;
+				if (!gl43.is_active()) {
+					String err_msg = "GLSLShader: Tessellation / geometry / GL43 stages require OpenGL 4.3 Core (SharedGL43Context unavailable).";
+					ERR_PRINT(err_msg);
+					int err_l = has_tcs_tag ? tcs_tag_line : (has_tes_tag ? tes_tag_line : (has_geom_tag ? geom_tag_line : vert_tag_line));
+					record_error(err_msg, MAX(0, err_l - 1), 0);
 					gfx_failed = true;
+				} else {
+					CharString v_utf8 = vert_src.utf8();
+					CharString tcs_utf8 = tcs_src.utf8();
+					CharString tes_utf8 = tes_src.utf8();
+					CharString gs_utf8 = geom_src.utf8();
+					CharString f_utf8 = frag_src.utf8();
+					String raw_log;
+					int failed_stage = -1;
+					gfx_prog = (GLuint)SharedGL43Context::get_singleton()->link_graphics_program_cached(
+							v_utf8.get_data(),
+							tcs_src.empty() ? nullptr : tcs_utf8.get_data(),
+							tes_src.empty() ? nullptr : tes_utf8.get_data(),
+							geom_src.empty() ? nullptr : gs_utf8.get_data(),
+							f_utf8.get_data(),
+							"GLSLShader",
+							"GL43Graphics",
+							&raw_log,
+							&failed_stage,
+							detected_tf_varyings.empty() ? nullptr : &detected_tf_varyings);
+					if (gfx_prog == 0) {
+						static const char *stage_names[6] = { "vertex", "tess_control", "tess_eval", "geometry", "fragment", "link" };
+						const Vector<int> *maps[5] = { &vert_line_map, &tcs_line_map, &tes_line_map, &geom_line_map, &frag_line_map };
+						const char *sname = (failed_stage >= 0 && failed_stage < 6) ? stage_names[failed_stage] : "graphics";
+						ERR_PRINT(String("GLSLShader ") + sname + " error:\n" + raw_log);
+						int eline = 0;
+						int ecol = 0;
+						if (failed_stage >= 0 && failed_stage < 5) {
+							extract_gl_line_col(raw_log, *maps[failed_stage], eline, ecol);
+						}
+						record_error(String("GLSLShader ") + sname + " error: " + first_error_summary(raw_log), eline, ecol);
+						gfx_failed = true;
+					}
+				}
+			} else {
+				GLuint vs = compile_stage(GL_VERTEX_SHADER, vert_src, "vertex", vert_line_map);
+				GLuint fs = compile_stage(GL_FRAGMENT_SHADER, frag_src, "fragment", frag_line_map);
+				if (!vs || !fs) {
+					if (vs) glDeleteShader(vs);
+					if (fs) glDeleteShader(fs);
+					gfx_failed = true;
+				} else {
+					gfx_prog = glCreateProgram();
+					glAttachShader(gfx_prog, vs);
+					glAttachShader(gfx_prog, fs);
+					glLinkProgram(gfx_prog);
+					glDeleteShader(vs);
+					glDeleteShader(fs);
+
+					GLint link_ok = 0;
+					glGetProgramiv(gfx_prog, GL_LINK_STATUS, &link_ok);
+					if (!link_ok) {
+						char log_buf[4096];
+						glGetProgramInfoLog(gfx_prog, sizeof(log_buf), nullptr, log_buf);
+						String raw_log = String::utf8(log_buf).strip_edges();
+						ERR_PRINT(String("GLSLShader link error:\n") + raw_log);
+						record_error(String("GLSLShader link error: ") + first_error_summary(raw_log), 0, 0);
+						glDeleteProgram(gfx_prog);
+						gfx_prog = 0;
+						gfx_failed = true;
+					}
 				}
 			}
 		}
@@ -3115,24 +3376,18 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 				ERR_PRINT(err_msg);
 				record_error(err_msg, MAX(0, comp_tag_line - 1), 0);
 			} else {
-				GLuint cs = compile_stage(GL_COMPUTE_SHADER, comp_src, "compute", comp_line_map);
-				if (cs) {
-					comp_prog = glCreateProgram();
-					glAttachShader(comp_prog, cs);
-					glLinkProgram(comp_prog);
-					glDeleteShader(cs);
-
-					GLint link_ok = 0;
-					glGetProgramiv(comp_prog, GL_LINK_STATUS, &link_ok);
-					if (!link_ok) {
-						char log_buf[4096];
-						glGetProgramInfoLog(comp_prog, sizeof(log_buf), nullptr, log_buf);
-						String raw_log = String::utf8(log_buf).strip_edges();
-						ERR_PRINT(String("GLSLShader compute link error:\n") + raw_log);
-						record_error(String("GLSLShader compute link error: ") + first_error_summary(raw_log), MAX(0, comp_tag_line - 1), 0);
-						glDeleteProgram(comp_prog);
-						comp_prog = 0;
+				CharString comp_utf8 = comp_src.utf8();
+				String raw_log;
+				comp_prog = (GLuint)SharedGL43Context::get_singleton()->link_compute_program_cached(comp_utf8.get_data(), "GLSLShader", "compute", &raw_log);
+				if (comp_prog == 0) {
+					ERR_PRINT(String("GLSLShader compute error:\n") + raw_log);
+					int eline = -1;
+					int ecol = 0;
+					extract_gl_line_col(raw_log, comp_line_map, eline, ecol);
+					if (eline == -1) {
+						eline = MAX(0, comp_tag_line - 1);
 					}
+					record_error(String("GLSLShader compute error: ") + first_error_summary(raw_log), eline, ecol);
 				}
 			}
 
@@ -3143,7 +3398,14 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 
 		if (gfx_failed || comp_failed || !combined_error.empty()) {
 			if (gfx_prog) {
-				glDeleteProgram(gfx_prog);
+				if (use_gl43_gfx) {
+					SharedGL43Context::ScopedScope gl43;
+					if (gl43.is_active()) {
+						glDeleteProgram(gfx_prog);
+					}
+				} else {
+					glDeleteProgram(gfx_prog);
+				}
 			}
 			if (comp_prog) {
 				SharedGL43Context::ScopedScope gl43;
@@ -3156,6 +3418,9 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 		}
 
 		p_shader->raw_program = gfx_prog;
+		p_shader->raw_is_gl43 = (gfx_prog != 0) && use_gl43_gfx;
+		p_shader->raw_has_tessellation = (gfx_prog != 0) && has_tess;
+		p_shader->raw_tf_prim = detected_tf_prim;
 		p_shader->raw_compute_program = comp_prog;
 		p_shader->raw_compute_valid = (comp_prog != 0);
 
@@ -3824,88 +4089,130 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 		Shader::RawBuiltins &rb = p_shader->raw_builtins;
 		rb = Shader::RawBuiltins();
 		if (gfx_prog != 0) {
-			rb.projection_matrix = glGetUniformLocation(gfx_prog, "u_projection_matrix");
-			rb.inv_projection_matrix = glGetUniformLocation(gfx_prog, "u_inv_projection_matrix");
-			rb.view_matrix = glGetUniformLocation(gfx_prog, "u_view_matrix");
-			rb.camera_matrix = glGetUniformLocation(gfx_prog, "u_camera_matrix");
-			rb.view_projection_matrix = glGetUniformLocation(gfx_prog, "u_view_projection_matrix");
-			rb.inv_view_projection_matrix = glGetUniformLocation(gfx_prog, "u_inv_view_projection_matrix");
-			rb.model_matrix = glGetUniformLocation(gfx_prog, "u_model_matrix");
-			rb.inv_model_matrix = glGetUniformLocation(gfx_prog, "u_inv_model_matrix");
-			rb.modelview_matrix = glGetUniformLocation(gfx_prog, "u_modelview_matrix");
-			rb.inv_modelview_matrix = glGetUniformLocation(gfx_prog, "u_inv_modelview_matrix");
-			rb.mvp_matrix = glGetUniformLocation(gfx_prog, "u_mvp_matrix");
-			rb.normal_matrix = glGetUniformLocation(gfx_prog, "u_normal_matrix");
-			rb.view_normal_matrix = glGetUniformLocation(gfx_prog, "u_view_normal_matrix");
+			auto setup_gfx_reflection = [&]() {
+				rb.projection_matrix = glGetUniformLocation(gfx_prog, "u_projection_matrix");
+				rb.inv_projection_matrix = glGetUniformLocation(gfx_prog, "u_inv_projection_matrix");
+				rb.view_matrix = glGetUniformLocation(gfx_prog, "u_view_matrix");
+				rb.camera_matrix = glGetUniformLocation(gfx_prog, "u_camera_matrix");
+				rb.view_projection_matrix = glGetUniformLocation(gfx_prog, "u_view_projection_matrix");
+				rb.inv_view_projection_matrix = glGetUniformLocation(gfx_prog, "u_inv_view_projection_matrix");
+				rb.model_matrix = glGetUniformLocation(gfx_prog, "u_model_matrix");
+				rb.inv_model_matrix = glGetUniformLocation(gfx_prog, "u_inv_model_matrix");
+				rb.modelview_matrix = glGetUniformLocation(gfx_prog, "u_modelview_matrix");
+				rb.inv_modelview_matrix = glGetUniformLocation(gfx_prog, "u_inv_modelview_matrix");
+				rb.mvp_matrix = glGetUniformLocation(gfx_prog, "u_mvp_matrix");
+				rb.normal_matrix = glGetUniformLocation(gfx_prog, "u_normal_matrix");
+				rb.view_normal_matrix = glGetUniformLocation(gfx_prog, "u_view_normal_matrix");
 
-			rb.camera_position = glGetUniformLocation(gfx_prog, "u_camera_position");
-			rb.camera_direction = glGetUniformLocation(gfx_prog, "u_camera_direction");
-			rb.camera_up = glGetUniformLocation(gfx_prog, "u_camera_up");
-			rb.camera_right = glGetUniformLocation(gfx_prog, "u_camera_right");
-			rb.object_position = glGetUniformLocation(gfx_prog, "u_object_position");
-			rb.object_scale = glGetUniformLocation(gfx_prog, "u_object_scale");
-			rb.z_near = glGetUniformLocation(gfx_prog, "u_z_near");
-			rb.z_far = glGetUniformLocation(gfx_prog, "u_z_far");
-			rb.fov = glGetUniformLocation(gfx_prog, "u_fov");
-			rb.aspect = glGetUniformLocation(gfx_prog, "u_aspect");
-			rb.is_orthogonal = glGetUniformLocation(gfx_prog, "u_is_orthogonal");
+				rb.camera_position = glGetUniformLocation(gfx_prog, "u_camera_position");
+				rb.camera_direction = glGetUniformLocation(gfx_prog, "u_camera_direction");
+				rb.camera_up = glGetUniformLocation(gfx_prog, "u_camera_up");
+				rb.camera_right = glGetUniformLocation(gfx_prog, "u_camera_right");
+				rb.object_position = glGetUniformLocation(gfx_prog, "u_object_position");
+				rb.object_scale = glGetUniformLocation(gfx_prog, "u_object_scale");
+				rb.z_near = glGetUniformLocation(gfx_prog, "u_z_near");
+				rb.z_far = glGetUniformLocation(gfx_prog, "u_z_far");
+				rb.fov = glGetUniformLocation(gfx_prog, "u_fov");
+				rb.aspect = glGetUniformLocation(gfx_prog, "u_aspect");
+				rb.is_orthogonal = glGetUniformLocation(gfx_prog, "u_is_orthogonal");
 
-			rb.time = glGetUniformLocation(gfx_prog, "u_time");
-			rb.time_sin = glGetUniformLocation(gfx_prog, "u_time_sin");
-			rb.time_cos = glGetUniformLocation(gfx_prog, "u_time_cos");
-			rb.delta_time = glGetUniformLocation(gfx_prog, "u_delta_time");
-			rb.frame_count = glGetUniformLocation(gfx_prog, "u_frame_count");
-			rb.viewport_size = glGetUniformLocation(gfx_prog, "u_viewport_size");
-			rb.screen_pixel_size = glGetUniformLocation(gfx_prog, "u_screen_pixel_size");
+				rb.time = glGetUniformLocation(gfx_prog, "u_time");
+				rb.time_sin = glGetUniformLocation(gfx_prog, "u_time_sin");
+				rb.time_cos = glGetUniformLocation(gfx_prog, "u_time_cos");
+				rb.delta_time = glGetUniformLocation(gfx_prog, "u_delta_time");
+				rb.frame_count = glGetUniformLocation(gfx_prog, "u_frame_count");
+				rb.viewport_size = glGetUniformLocation(gfx_prog, "u_viewport_size");
+				rb.screen_pixel_size = glGetUniformLocation(gfx_prog, "u_screen_pixel_size");
 
-			rb.layer_mask = glGetUniformLocation(gfx_prog, "u_layer_mask");
-			rb.is_alpha_pass = glGetUniformLocation(gfx_prog, "u_is_alpha_pass");
-			rb.is_reverse_cull = glGetUniformLocation(gfx_prog, "u_is_reverse_cull");
-			rb.is_mirror = glGetUniformLocation(gfx_prog, "u_is_mirror");
-			rb.is_hdr = glGetUniformLocation(gfx_prog, "u_is_hdr");
-			rb.output_is_srgb = glGetUniformLocation(gfx_prog, "u_output_is_srgb");
+				rb.layer_mask = glGetUniformLocation(gfx_prog, "u_layer_mask");
+				rb.is_alpha_pass = glGetUniformLocation(gfx_prog, "u_is_alpha_pass");
+				rb.is_reverse_cull = glGetUniformLocation(gfx_prog, "u_is_reverse_cull");
+				rb.is_mirror = glGetUniformLocation(gfx_prog, "u_is_mirror");
+				rb.is_hdr = glGetUniformLocation(gfx_prog, "u_is_hdr");
+				rb.output_is_srgb = glGetUniformLocation(gfx_prog, "u_output_is_srgb");
 
-			rb.screen_texture = glGetUniformLocation(gfx_prog, "u_screen_texture");
-			rb.depth_texture = glGetUniformLocation(gfx_prog, "u_depth_texture");
-			rb.diffuse_texture = glGetUniformLocation(gfx_prog, "u_diffuse_texture");
-			rb.specular_texture = glGetUniformLocation(gfx_prog, "u_specular_texture");
-			rb.normal_texture = glGetUniformLocation(gfx_prog, "u_normal_texture");
-			rb.sss_texture = glGetUniformLocation(gfx_prog, "u_sss_texture");
-			rb.custom_texture = glGetUniformLocation(gfx_prog, "u_custom_texture");
-			rb.sln_texture = glGetUniformLocation(gfx_prog, "u_sln_texture");
+				rb.screen_texture = glGetUniformLocation(gfx_prog, "u_screen_texture");
+				rb.depth_texture = glGetUniformLocation(gfx_prog, "u_depth_texture");
+				rb.diffuse_texture = glGetUniformLocation(gfx_prog, "u_diffuse_texture");
+				rb.specular_texture = glGetUniformLocation(gfx_prog, "u_specular_texture");
+				rb.normal_texture = glGetUniformLocation(gfx_prog, "u_normal_texture");
+				rb.sss_texture = glGetUniformLocation(gfx_prog, "u_sss_texture");
+				rb.custom_texture = glGetUniformLocation(gfx_prog, "u_custom_texture");
+				rb.sln_texture = glGetUniformLocation(gfx_prog, "u_sln_texture");
 
-			reflect_program_uniforms(gfx_prog, p_shader->raw_uniforms, p_shader->raw_sampler_count, p_shader->raw_image_count, [&](const String &uname, GLenum utype) -> bool {
-				if (uname == "u_frame_count") {
-					rb.frame_count_is_uint = (utype == GL_UNSIGNED_INT);
-					return true;
+				reflect_program_uniforms(gfx_prog, p_shader->raw_uniforms, p_shader->raw_sampler_count, p_shader->raw_image_count, [&](const String &uname, GLenum utype) -> bool {
+					if (uname == "u_frame_count") {
+						rb.frame_count_is_uint = (utype == GL_UNSIGNED_INT);
+						return true;
+					}
+					if (uname == "u_layer_mask") {
+						rb.layer_mask_is_uint = (utype == GL_UNSIGNED_INT);
+						return true;
+					}
+					return is_shared_builtin_name(uname);
+				});
+
+				if (rb.time >= 0 || rb.time_sin >= 0 || rb.time_cos >= 0 || rb.delta_time >= 0 || rb.frame_count >= 0) {
+					p_shader->spatial.uses_time = true;
+					p_shader->uses_vertex_time = true;
+					p_shader->uses_fragment_time = true;
 				}
-				if (uname == "u_layer_mask") {
-					rb.layer_mask_is_uint = (utype == GL_UNSIGNED_INT);
-					return true;
+				if (rb.screen_texture >= 0) {
+					p_shader->spatial.uses_screen_texture = true;
 				}
-				return is_shared_builtin_name(uname);
-			});
+				if (rb.depth_texture >= 0) {
+					p_shader->spatial.uses_depth_texture = true;
+				}
+				if (rb.custom_texture >= 0) {
+					p_shader->spatial.uses_custom_texture = true;
+					p_shader->spatial.uses_custom_pass = true;
+				}
+				if (rb.sln_texture >= 0) {
+					p_shader->spatial.uses_sln_texture = true;
+				}
+				if (rb.diffuse_texture >= 0 || rb.specular_texture >= 0 || rb.normal_texture >= 0 || rb.sss_texture >= 0) {
+						p_shader->spatial.uses_alpha = true;
+					}
+				};
+			if (use_gl43_gfx) {
+				SharedGL43Context::ScopedScope gl43;
+				if (gl43.is_active()) {
+					setup_gfx_reflection();
+					if (!detected_tf_varyings.empty()) {
+						GLint tf_count = 0;
+						glGetProgramiv(gfx_prog, GL_TRANSFORM_FEEDBACK_VARYINGS, &tf_count);
+						uint32_t offset = 0;
+						for (GLint ti = 0; ti < tf_count; ti++) {
+							char vname[128];
+							GLsizei vlen = 0, vsize = 0;
+							GLenum vtype = 0;
+							glGetTransformFeedbackVarying(gfx_prog, (GLuint)ti, sizeof(vname), &vlen, &vsize, &vtype, vname);
+							String n = String::utf8(vname, vlen);
+							Shader::RawTFAttr attr;
+							if (n == "tf_vertex") attr.attrib_index = VS::ARRAY_VERTEX;
+							else if (n == "tf_normal") attr.attrib_index = VS::ARRAY_NORMAL;
+							else if (n == "tf_tangent") attr.attrib_index = VS::ARRAY_TANGENT;
+							else if (n == "tf_color") attr.attrib_index = VS::ARRAY_COLOR;
+							else if (n == "tf_uv") attr.attrib_index = VS::ARRAY_TEX_UV;
+							else if (n == "tf_uv2") attr.attrib_index = VS::ARRAY_TEX_UV2;
+							else continue;
 
-			if (rb.time >= 0 || rb.time_sin >= 0 || rb.time_cos >= 0 || rb.delta_time >= 0 || rb.frame_count >= 0) {
-				p_shader->spatial.uses_time = true;
-				p_shader->uses_vertex_time = true;
-				p_shader->uses_fragment_time = true;
-			}
-			if (rb.screen_texture >= 0) {
-				p_shader->spatial.uses_screen_texture = true;
-			}
-			if (rb.depth_texture >= 0) {
-				p_shader->spatial.uses_depth_texture = true;
-			}
-			if (rb.custom_texture >= 0) {
-				p_shader->spatial.uses_custom_texture = true;
-				p_shader->spatial.uses_custom_pass = true;
-			}
-			if (rb.sln_texture >= 0) {
-				p_shader->spatial.uses_sln_texture = true;
-			}
-			if (rb.diffuse_texture >= 0 || rb.specular_texture >= 0 || rb.normal_texture >= 0 || rb.sss_texture >= 0) {
-				p_shader->spatial.uses_alpha = true;
+							switch (vtype) {
+								case GL_FLOAT: attr.components = 1; break;
+								case GL_FLOAT_VEC2: attr.components = 2; break;
+								case GL_FLOAT_VEC3: attr.components = 3; break;
+								case GL_FLOAT_VEC4: attr.components = 4; break;
+								default: attr.components = 3; break;
+							}
+							attr.offset = offset;
+							offset += (uint32_t)attr.components * sizeof(float);
+							p_shader->raw_tf_attribs.push_back(attr);
+						}
+						p_shader->raw_tf_stride = offset;
+					}
+				}
+			} else {
+				setup_gfx_reflection();
 			}
 		}
 
@@ -9218,9 +9525,12 @@ AABB RasterizerStorageGLES3::light_get_aabb(RID p_light) const {
 	switch (light->type) {
 		case VS::LIGHT_SPOT: {
 			float len = light->param[VS::LIGHT_PARAM_RANGE];
-			float size = Math::tan(Math::deg2rad(light->param[VS::LIGHT_PARAM_SPOT_ANGLE])) * len;
+			bool is_tube = (int(Math::round(light->param[VS::LIGHT_PARAM_SQUARE_SHAPE])) & 2) != 0;
+			float angle = is_tube ? CLAMP(light->param[VS::LIGHT_PARAM_SPOT_ANGLE], 0.01f, 89.0f) : light->param[VS::LIGHT_PARAM_SPOT_ANGLE];
+			float tan_a = Math::tan(Math::deg2rad(angle));
+			float size = is_tube ? tan_a : (tan_a * len);
 			return AABB(Vector3(-size, -size, -len), Vector3(size * 2, size * 2, len));
-		};
+		} break;
 		case VS::LIGHT_OMNI: {
 			float r = light->param[VS::LIGHT_PARAM_RANGE];
 			return AABB(-Vector3(r, r, r), Vector3(r, r, r) * 2);
@@ -11675,7 +11985,14 @@ bool RasterizerStorageGLES3::free(RID p_rid) {
 			shader->shader->free_custom_shader(shader->custom_code_id);
 		}
 		if (shader->raw_program) {
-			glDeleteProgram(shader->raw_program);
+			if (shader->raw_is_gl43) {
+				SharedGL43Context::ScopedScope gl43;
+				if (gl43.is_active()) {
+					glDeleteProgram(shader->raw_program);
+				}
+			} else {
+				glDeleteProgram(shader->raw_program);
+			}
 			shader->raw_program = 0;
 		}
 		if (shader->raw_compute_program) {
