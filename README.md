@@ -7,7 +7,7 @@
 This is a **fork of Godot 3.x** that adds a bunch of new features and merges some PRs. It can be a (one-way) drop-in replacement for vanilla 3.x.
 - Export tooltips. `## Like this.` (35716)
 - NodePath export hints. (39155 - the bastards closed the PR.)
-- Shadow dither. (53967 - I added onto this with some other stuff.)
+- Shadow dither. (53967 - I added onto this with some other stuff like temporal dither for TAA and separate dither modes.)
 - GTAO. (53886 - This has some haloing.)
 - 16-bit shadowmaps. (57430)
 - ViewportTexture G-Buffer access. (38926 - Slightly buggy. I'd suggest disabling and reenabling the G-Buffer at scene launch.)
@@ -16,8 +16,7 @@ This is a **fork of Godot 3.x** that adds a bunch of new features and merges som
 - PCF25. (54355)
 - NPOT shadowmaps. (54042 - This doesn't work on shadow atlases.)
 - BakedLightmap shadowmasks. (68702)
-- Non-uniform light scaling. (self - shadows break when this is enabled though. I think it's the UVs, but I might be wrong.)
-- Hard shadows are actually hard. (self)
+- Non-uniform light scaling. (self - shadows break when this is enabled, but not with RTShadows.)
 - Square light mode. OmniLight shadows still render in a sphere for some reason. (self)
 - Per-light shadow blur. This goes well with shader dither. (self)
 - (self) Some new shader built-ins. Namely:
@@ -67,7 +66,7 @@ This is a **fork of Godot 3.x** that adds a bunch of new features and merges som
 	- Read its doc for more details.
 - GL43Server. (self)
 	- User-side server for OpenGL 4.3 functions for things like compute shaders and image2D.
-- Tessellation. OpenGL 4.3. Again. (self)
+- Tessellation. OpenGL 4.0. (self)
 
 I probably missed some but still.
 
@@ -96,21 +95,10 @@ Basically:
 
 ### Building
 You can just build this like you would a vanilla Godot 3.x version.
-Though I just use this:
-```bash
-# Editor
-scons -j4 platform=x11 target=release_debug use_llvm=yes linker=lld use_ccache=yes module_mono_enabled=yes mono_glue=yes mono_static=yes copy_mono_root=yes
-# Exports
-scons -j4 platform=x11 tools=no target=release_debug use_llvm=yes linker=lld use_ccache=yes module_mono_enabled=yes mono_glue=yes mono_static=yes copy_mono_root=yes
-scons -j4 platform=x11 tools=no target=release use_llvm=yes linker=lld use_ccache=yes module_mono_enabled=yes mono_glue=yes mono_static=yes copy_mono_root=yes
-# Windows
-scons platform=windows tools=no target=release -j4 use_ccache=yes module_mono_enabled=yes mono_glue=yes bits=64 mono_prefix="/path/to/windows_mono" mono_static=yes copy_mono_root=yes
+Though I just use GitHub Actions.
 
-# Stripping
-strip bin/godot.x11.opt.64.llvm.mono bin/godot.x11.opt.debug.64.llvm.mono bin/godot.x11.opt.tools.64.llvm.mono bin/godot.windows.opt.64.mono.exe
-```
 (Linux)
-You'll have to download BCLs though.
+For export templates, you'll have to download BCLs if you use Mono.
 You can get it here: `https://github.com/godotengine/godot-mono-builds/releases`
 
 ### Contributing
@@ -190,7 +178,7 @@ void fragment() {
 - On 16-texunit GPUs, you only have 3 samplers available for `spatial` shaders. I'd recommend texture packing or `sampler2DArray`s. I mean, that's what you should be doing in vanilla Godot 3 anyway, not just because of the limitations, but for performance. **Keep in mind that on most drivers, if you aren't using, say, `SCREEN_TEXTURE`, `DEPTH_TEXTURE`, and so on, you have additional samplers available. Unused textures are often just removed.**
 - Shaders using `textureGather` would fail on older GPU drivers that do not support OpenGL 4 extensions.
 - It's a bit janky since it was mostly made for _me_. I decided to publish it because, well, not a lot of Godot 3 forks.
-- Because of the previous point, a lot of my additions are AI generated. It is relatively stable, however. The reason I use AI is because I don't code in C++, nor am I basically a mathmetician suited to understand this stuff. I'm mostly a designer, not a low-level programmer.
+- Because of the previous point, a lot of my additions are AI generated. It is relatively stable, however. The reason I use AI is because I don't code in C++, nor am I basically a mathematician suited to understand this stuff. I'm mostly a designer, not a low-level programmer.
 - Grabbing the depth, screen or new buffer textures would put your material on the alpha pipeline. This is a vanilla Godot 3 issue.
 
 Unless you're targeting _really_ old hardware that does not support GL3.3 or GL4.x (which is like... GPUs older than 2009), these aren't exactly major issues.
@@ -200,10 +188,6 @@ And as for mobile, well, it compiles, but it wouldn't _compile shaders_ due to M
 
 ### Minimum requirements
 **CPU:** Ivy Bridge (2012) or newer; preferably quad-core or higher.
-
-**RAM:** 6GB system RAM, 2GB VRAM.
-
-**GPU:** Intel HD Graphics 2500 (Mesa) or any GPU with GL4.3 support.
 
 **RAM:** 4GB system RAM, 2GB VRAM.
 
