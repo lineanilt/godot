@@ -40,28 +40,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Dependencies & Setup
+      - name: Free disk space on runner
+        run: |
+          echo "Disk usage before:" && df -h
+          sudo rm -rf /usr/local/lib/android
+          echo "Disk usage after:" && df -h
+
+      - name: Cache Mono Win64 SDK
+        id: cache-mono-win64
+        uses: actions/cache@v4
+        with:
+          path: mono_win64
+          key: mono-win64-release-ae49eba
+
+      - name: Download Mono Win64 SDK
+        if: steps.cache-mono-win64.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update
-
-          sudo apt-get install --no-install-recommends -y \
-            mingw-w64 wine64 wine32 wine xvfb unzip wget zstd build-essential pkg-config libx11-dev \
-              libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
-              libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
-              libspeechd-dev speech-dispatcher scons
-
-          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
-          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
-
           mkdir -p mono_win64/lib
 
           # Download the SDK (Headers and static libs)
-          wget https://github.com/godotengine/godot-mono-builds/releases/download/release-ae49eba/windows-x86_64.zip
+          wget -q https://github.com/godotengine/godot-mono-builds/releases/download/release-ae49eba/windows-x86_64.zip
           unzip -q windows-x86_64.zip -d mono_win64
 
-          wget https://github.com/godotengine/godot-mono-builds/releases/download/release-ae49eba/bcl-desktop-win32.zip
+          wget -q https://github.com/godotengine/godot-mono-builds/releases/download/release-ae49eba/bcl-desktop-win32.zip
           unzip -q bcl-desktop-win32.zip -d temp_bcl
 
           # Find the exact folder containing mscorlib.dll inside temp_bcl
@@ -73,7 +75,17 @@ jobs:
           cp -r "$BCL_SRC"/* mono_win64/desktop-windows-x86_64-release/lib/mono/4.5/
 
           # Clean up
-          rm -rf temp_bcl bcl-desktop-win32.zip
+          rm -rf temp_bcl bcl-desktop-win32.zip windows-x86_64.zip
+
+      - name: Install Dependencies & Setup
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            mingw-w64 unzip wget zstd build-essential pkg-config scons
+
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
 
           # Download LGPL FFmpeg (Windows x64)
           wget -q "${{ env.FFMPEG_WIN_URL }}" -O ffmpeg_win64.zip
@@ -146,6 +158,12 @@ jobs:
           cp msys_root/mingw64/bin/*.dll "${{ github.workspace }}/libass_win64/bin/"
           rm -rf msys_db msys_pkgs msys_root mingw64.db
 
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
       - name: Download Mono Glue
         uses: actions/download-artifact@v4
         with:
@@ -162,6 +180,12 @@ jobs:
           platform: windows
           target: ${{ matrix.target }}
           tools: ${{ matrix.tools }}
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
 
       # Package the artifact
       - name: Prepare artifact
