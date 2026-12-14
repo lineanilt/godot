@@ -140,7 +140,8 @@ jobs:
           EOF
 
           cp -r msys_root/mingw64/include/ass "${{ github.workspace }}/ffmpeg_win64/include/"
-          cp msys_root/mingw64/lib/libass.dll.a "${{ github.workspace }}/ffmpeg_win64/lib/"
+          cp msys_root/mingw64/lib/libass.dll.a "${{ github.workspace }}/ffmpeg_win64/lib/libass.a"
+          cp msys_root/mingw64/lib/libass.dll.a "${{ github.workspace }}/ffmpeg_win64/lib/libass.dll.a"
           mkdir -p "${{ github.workspace }}/libass_win64/bin"
           cp msys_root/mingw64/bin/*.dll "${{ github.workspace }}/libass_win64/bin/"
           rm -rf msys_db msys_pkgs msys_root mingw64.db
