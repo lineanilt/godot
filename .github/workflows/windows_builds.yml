@@ -47,7 +47,7 @@ jobs:
           sudo apt-get update
 
           sudo apt-get install --no-install-recommends -y \
-            mingw-w64 wine64 wine32 wine xvfb unzip wget build-essential pkg-config libx11-dev \
+            mingw-w64 wine64 wine32 wine xvfb unzip wget zstd build-essential pkg-config libx11-dev \
               libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
               libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
               libspeechd-dev speech-dispatcher scons
@@ -82,6 +82,69 @@ jobs:
           mv ffmpeg_win64_tmp/*/* "${{ github.workspace }}/ffmpeg_win64/"
           rm -rf ffmpeg_win64_tmp ffmpeg_win64.zip
 
+          # Download libass + transitive runtime DLLs from MSYS2 mingw64
+          mkdir -p msys_db msys_pkgs msys_root
+          wget -q "https://mirror.msys2.org/mingw/mingw64/mingw64.db" -O mingw64.db
+          tar -xf mingw64.db -C msys_db
+
+          python3 - <<'EOF'
+          import os, re, subprocess
+
+          db_dir = "msys_db"
+          pkgs = {}
+          provides = {}
+
+          for entry in os.listdir(db_dir):
+              desc_path = os.path.join(db_dir, entry, "desc")
+              if not os.path.isfile(desc_path):
+                  continue
+              data = {}
+              section = None
+              with open(desc_path, "r", encoding="utf-8") as f:
+                  for line in f:
+                      line = line.strip()
+                      if line.startswith("%") and line.endswith("%"):
+                          section = line.strip("%")
+                          data[section] = []
+                      elif line and section:
+                          data[section].append(line)
+              name = data.get("NAME", [""])[0]
+              filename = data.get("FILENAME", [""])[0]
+              deps = [re.split(r"[<>=:]", d)[0].strip() for d in data.get("DEPENDS", [])]
+              if name and filename:
+                  pkgs[name] = (filename, deps)
+                  for p in data.get("PROVIDES", []):
+                      provides[re.split(r"[<>=:]", p)[0].strip()] = name
+
+          queue = ["mingw-w64-x86_64-libass"]
+          visited = set()
+          files_to_fetch = []
+
+          while queue:
+              pkg = queue.pop(0)
+              if pkg not in pkgs:
+                  pkg = provides.get(pkg, pkg)
+              if pkg in visited or pkg not in pkgs:
+                  continue
+              visited.add(pkg)
+              filename, deps = pkgs[pkg]
+              files_to_fetch.append(filename)
+              queue.extend(deps)
+
+          base_url = "https://mirror.msys2.org/mingw/mingw64/"
+          for fname in files_to_fetch:
+              print("Fetching:", fname)
+              out = os.path.join("msys_pkgs", fname)
+              subprocess.check_call(["wget", "-q", base_url + fname, "-O", out])
+              subprocess.check_call(["tar", "--zstd", "-xf", out, "-C", "msys_root"])
+          EOF
+
+          cp -r msys_root/mingw64/include/ass "${{ github.workspace }}/ffmpeg_win64/include/"
+          cp msys_root/mingw64/lib/libass.dll.a "${{ github.workspace }}/ffmpeg_win64/lib/"
+          mkdir -p "${{ github.workspace }}/libass_win64/bin"
+          cp msys_root/mingw64/bin/*.dll "${{ github.workspace }}/libass_win64/bin/"
+          rm -rf msys_db msys_pkgs msys_root mingw64.db
+
       - name: Download Mono Glue
         uses: actions/download-artifact@v4
         with:
@@ -112,6 +175,9 @@ jobs:
           # Bundle LGPL FFmpeg DLLs (skip ffmpeg.exe / ffprobe.exe)
           cp "${{ github.workspace }}/ffmpeg_win64/bin"/av*.dll bin/
           cp "${{ github.workspace }}/ffmpeg_win64/bin"/sw*.dll bin/
+
+          # Bundle libass and its runtime DLL dependencies
+          cp "${{ github.workspace }}/libass_win64/bin"/*.dll bin/
 
       - name: Upload artifact
         uses: ./.github/actions/upload-artifact

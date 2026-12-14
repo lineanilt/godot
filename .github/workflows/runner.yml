@@ -9,33 +9,119 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ==========================================
+  # JOB 1: Generate Mono Glue First
+  # ==========================================
+  generate-glue:
+    runs-on: "ubuntu-22.04"
+    name: Generate Mono Glue
+    env:
+      # Only used for the cache key. Increment version to force clean build.
+      GODOT_BASE_BRANCH: 3.x
+      SCONSFLAGS: verbose=yes warnings=all use_llvm=yes linker=lld
+      FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-lgpl-shared.tar.xz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux dependencies
+        shell: bash
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/{azure,microsoft}*
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential pkg-config libx11-dev \
+              libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
+              libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
+              libspeechd-dev speech-dispatcher xz-utils libass-dev
+
+      - name: Download LGPL FFmpeg (Linux x64) & stage libass
+        run: |
+          wget -q "${{ env.FFMPEG_URL }}" -O ffmpeg.tar.xz
+          mkdir -p "${{ github.workspace }}/ffmpeg_linux64"
+          tar -xf ffmpeg.tar.xz --strip-components=1 -C "${{ github.workspace }}/ffmpeg_linux64"
+          rm -f ffmpeg.tar.xz
+
+          cp -r /usr/include/ass "${{ github.workspace }}/ffmpeg_linux64/include/"
+          cp -d /usr/lib/x86_64-linux-gnu/libass.so* "${{ github.workspace }}/ffmpeg_linux64/lib/"
+
+      - name: Free disk space on runner
+        run: |
+          echo "Disk usage before:" && df -h
+          sudo rm -rf /usr/local/lib/android
+          echo "Disk usage after:" && df -h
+
+      # Give the stub generator its own cache so it builds very fast on later runs
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: linux-editor-mono-stub
+        continue-on-error: true
+
+      - name: Setup python and scons
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup GCC problem matcher
+        uses: ammaraskar/gcc-problem-matcher@master
+
+      # Build the stub (mono_glue=no)
+      - name: Compilation (Editor Stub)
+        uses: ./.github/actions/godot-build
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg_linux64
+        with:
+          sconsflags: ${{ env.SCONSFLAGS }} module_mono_enabled=yes mono_static=yes mono_glue=no
+          platform: linuxbsd
+          target: release_debug
+          tools: true
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: linux-editor-mono-stub
+        continue-on-error: true
+
+      # Generate glue using the stub
+      - name: Generate Mono glue code
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/ffmpeg_linux64/lib
+        run: |
+          DRI_PRIME=0 xvfb-run ./bin/godot.x11.opt.tools.64.llvm.mono --generate-mono-glue modules/mono/glue
+
+      # Make glue available to Linux & Windows build matrices
+      - name: Upload Mono Glue Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-mono-glue
+          path: modules/mono/glue
+          retention-days: 1 # Only kept for matrix download
+
   # android-build:
   #   name: 🤖 Android
   #   uses: ./.github/workflows/android_builds.yml
-  # 
+  #
   # ios-build:
   #   name: 🍏 iOS
   #   uses: ./.github/workflows/ios_builds.yml
-  # 
+  #
   # javascript-build:
   #   name: 🌐 JavaScript
   #   uses: ./.github/workflows/javascript_builds.yml
-  
+
   linux-build:
     name: 🐧 Linux
+    needs: generate-glue
     uses: ./.github/workflows/linux_builds.yml
 
   # macos-build:
   #   name: 🍎 macOS
   #   uses: ./.github/workflows/macos_builds.yml
-  # 
+  #
   # server-build:
   #   name: ☁ Server
   #   uses: ./.github/workflows/server_builds.yml
 
   windows-build:
     name: 🏁 Windows
-    needs: linux-build
+    needs: generate-glue
     uses: ./.github/workflows/windows_builds.yml
 
   release:
@@ -55,7 +141,7 @@ jobs:
         run: |
           mkdir -p dist
           cd artifacts
-          
+
           # Loop through each artifact folder (windows-editor, linux-editor-mono, etc.)
           for dir in */; do
             dir_name="${dir%/}"
@@ -84,4 +170,3 @@ jobs:
             Automated build for commit `${{ github.sha }}`.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-

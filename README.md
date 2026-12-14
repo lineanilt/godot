@@ -33,7 +33,7 @@ This is a **fork of Godot 3.x** that adds a bunch of new features and merges som
 		- `PSSM_OFFSET`
 		- `SHADOW_COORDS`
 - Shader language: `group_uniforms`, uniform `struct` support, uniform arrays (vec3, vec4, struct).
-- GDScript: `export_group`, `export_category`
+- GDScript: `export_group`, `export_category`, `lambda():`.
 - Parallel shader compilation support (GL4.5).
 - Some contact shadow improvements. (self)
 - Light projectors. (self)
@@ -67,6 +67,11 @@ This is a **fork of Godot 3.x** that adds a bunch of new features and merges som
 - GL43Server. (self)
 	- User-side server for OpenGL 4.3 functions for things like compute shaders and image2D.
 - Tessellation. OpenGL 4.0. (self)
+- `ffmpeg` video decode support. Also supports SSA subtitles. (self)
+	- Due to licensing limitations, you cannot encode videos.
+- Lens flare and glow streaks. WorldEnvironment. (self)
+- C#: `[ExportCategory("Category")]`, `[ExportGroup("GroupName", "prefix_")]`, `Export(tooltip: "Tooltip!")`
+- C# Script Editor: LSP support for errors and autocomplete.
 
 I probably missed some but still.
 

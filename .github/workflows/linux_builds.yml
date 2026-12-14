@@ -15,87 +15,9 @@ concurrency:
 
 jobs:
   # ==========================================
-  # JOB 1: Generate Mono Glue First
-  # ==========================================
-  generate-glue:
-    runs-on: "ubuntu-22.04"
-    name: Generate Mono Glue
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Linux dependencies
-        shell: bash
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/{azure,microsoft}*
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends build-essential pkg-config libx11-dev \
-              libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
-              libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
-              libspeechd-dev speech-dispatcher xz-utils
-
-      - name: Download LGPL FFmpeg (Linux x64)
-        run: |
-          wget -q "${{ env.FFMPEG_URL }}" -O ffmpeg.tar.xz
-          mkdir -p "${{ github.workspace }}/ffmpeg_linux64"
-          tar -xf ffmpeg.tar.xz --strip-components=1 -C "${{ github.workspace }}/ffmpeg_linux64"
-          rm -f ffmpeg.tar.xz
-
-      - name: Free disk space on runner
-        run: |
-          echo "Disk usage before:" && df -h
-          sudo rm -rf /usr/local/lib/android
-          echo "Disk usage after:" && df -h
-
-      # Give the stub generator its own cache so it builds very fast on later runs
-      - name: Restore Godot build cache
-        uses: ./.github/actions/godot-cache-restore
-        with:
-          cache-name: linux-editor-mono-stub
-        continue-on-error: true
-
-      - name: Setup python and scons
-        uses: ./.github/actions/godot-deps
-
-      - name: Setup GCC problem matcher
-        uses: ammaraskar/gcc-problem-matcher@master
-
-      # Build the stub (mono_glue=no)
-      - name: Compilation (Editor Stub)
-        uses: ./.github/actions/godot-build
-        env:
-          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg_linux64
-        with:
-          sconsflags: ${{ env.SCONSFLAGS }} module_mono_enabled=yes mono_static=yes mono_glue=no
-          platform: linuxbsd
-          target: release_debug
-          tools: true
-
-      - name: Save Godot build cache
-        uses: ./.github/actions/godot-cache-save
-        with:
-          cache-name: linux-editor-mono-stub
-        continue-on-error: true
-
-      # Generate glue using the stub
-      - name: Generate Mono glue code
-        env:
-          LD_LIBRARY_PATH: ${{ github.workspace }}/ffmpeg_linux64/lib
-        run: |
-          DRI_PRIME=0 xvfb-run ./bin/godot.x11.opt.tools.64.llvm.mono --generate-mono-glue modules/mono/glue
-
-      # Make glue available to the build matrix
-      - name: Upload Mono Glue Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: godot-mono-glue
-          path: modules/mono/glue
-          retention-days: 1 # Only kept for matrix download
-
-  # ==========================================
-  # JOB 2: Matrix build the actual targets
+  # Matrix build the actual targets
   # ==========================================
   build-linux:
-    needs: generate-glue # Waits for the glue job to finish
     runs-on: "ubuntu-22.04"
     name: ${{ matrix.name }}
     strategy:
@@ -127,17 +49,20 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/{azure,microsoft}*
           sudo apt-get update
-          sudo apt-get install --no-install-recommends build-essential pkg-config libx11-dev \
+          sudo apt-get install --no-install-recommends -y build-essential pkg-config libx11-dev \
               libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
               libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
-              libspeechd-dev speech-dispatcher xz-utils
+              libspeechd-dev speech-dispatcher xz-utils libass-dev
 
-      - name: Download LGPL FFmpeg (Linux x64)
+      - name: Download LGPL FFmpeg (Linux x64) & stage libass
         run: |
           wget -q "${{ env.FFMPEG_URL }}" -O ffmpeg.tar.xz
           mkdir -p "${{ github.workspace }}/ffmpeg_linux64"
           tar -xf ffmpeg.tar.xz --strip-components=1 -C "${{ github.workspace }}/ffmpeg_linux64"
           rm -f ffmpeg.tar.xz
+
+          cp -r /usr/include/ass "${{ github.workspace }}/ffmpeg_linux64/include/"
+          cp -d /usr/lib/x86_64-linux-gnu/libass.so* "${{ github.workspace }}/ffmpeg_linux64/lib/"
 
       - name: Free disk space on runner
         run: |
@@ -222,6 +147,7 @@ jobs:
           chmod +x bin/godot.*
           cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libav*.so* bin/
           cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libsw*.so* bin/
+          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libass.so* bin/
 
       - name: Upload artifact
         uses: ./.github/actions/upload-artifact

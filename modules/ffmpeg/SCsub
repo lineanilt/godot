@@ -20,7 +20,7 @@ if ffmpeg_dir:
         env_ffmpeg.Append(CPPDEFINES=["FFMPEG_ENABLE_LIBASS"])
     env.Append(LIBS=libs)
     if env["platform"] in ["x11", "linuxbsd"]:
-        env.Append(LINKFLAGS=["-Wl,-rpath,$$ORIGIN"])
+        env.Append(LINKFLAGS=["-Wl,--disable-new-dtags,-rpath='$$ORIGIN'"])
 else:
     pkg_names = ["lib" + lib for lib in ffmpeg_libs]
     has_pkg_config = False
