@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "volumetric_fog_focus.h"
 
 VolumetricFogFocus::VolumetricFogFocus() {

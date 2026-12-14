@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "rt_reflections.h"
 
 #include "core/engine.h"

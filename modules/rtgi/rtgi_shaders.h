@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #ifndef RTGI_SHADERS_H
 #define RTGI_SHADERS_H
 
@@ -303,18 +305,91 @@ shared float s_blasStackT[20][64];
 
 const float PI = 3.14159265359;
 
-float ignNoise(vec2 p) {
-	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+uint mix32(uint n) {
+	n ^= n >> 16u;
+	n *= 0x21f0aaadu;
+	n ^= n >> 15u;
+	n *= 0xd35a2d97u;
+	n ^= n >> 15u;
+	return n ^ 0xe6fe3bebu;
 }
 
-vec2 r2Sample(int idx, vec2 jitter) {
-	return fract(jitter + float(idx) * vec2(0.7548776662, 0.5698402910));
+uvec3 pcg3d(uvec3 v) {
+	v = v * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return v;
 }
 
-float hash31(vec3 p) {
-	p = fract(p * 0.1031);
-	p += dot(p, p.yzx + 33.33);
-	return fract((p.x + p.y) * p.z);
+uint reversedBitOwen(uint n, uint seed) {
+	n ^= n * 0x3d20adeau;
+	n += seed;
+	n *= (seed >> 16u) | 1u;
+	n ^= n * 0x05526c56u;
+	n ^= n * 0x53a22864u;
+	return n;
+}
+
+uint reversedBitOwenBase4(uint n, uint seed) {
+	n ^= n * 0x3d20adeau;
+	n ^= (n >> 1u) & (n << 1u) & 0x55555555u;
+	n += seed;
+	n *= (seed >> 16u) | 1u;
+	n ^= (n >> 1u) & (n << 1u) & 0x55555555u;
+	n ^= n * 0x05526c56u;
+	n ^= n * 0x53a22864u;
+	return n;
+}
+
+uint part1By1(uint x) {
+	x &= 0x0000ffffu;
+	x = (x ^ (x << 8u)) & 0x00ff00ffu;
+	x = (x ^ (x << 4u)) & 0x0f0f0f0fu;
+	x = (x ^ (x << 2u)) & 0x33333333u;
+	x = (x ^ (x << 1u)) & 0x55555555u;
+	return x;
+}
+
+uint morton2D(uvec2 p) {
+	return part1By1(p.x) | (part1By1(p.y) << 1u);
+}
+
+uint base4OwenScramble(uint z, uint seed) {
+	return bitfieldReverse(reversedBitOwenBase4(bitfieldReverse(z), seed));
+}
+
+vec2 owenSobol2D(uint idx, uint seedX, uint seedY) {
+	uint x0 = bitfieldReverse(reversedBitOwen(idx, seedX));
+
+	uint r1 = 0u;
+	uint v = 1u;
+	for (uint k = idx; k != 0u; k >>= 1u) {
+		if ((k & 1u) != 0u) {
+			r1 ^= v;
+		}
+		v ^= v << 1u;
+	}
+	uint x1 = bitfieldReverse(reversedBitOwen(r1, seedY));
+
+	return vec2(float(x0 >> 8u), float(x1 >> 8u)) * (1.0 / 16777216.0);
+}
+
+vec2 sampleZBlueNoise(uvec2 px, uint frameIdx, uint sampleIdx, int spp, uint bounce) {
+	uint bTag = bounce + 1u;
+	uint zSeed = mix32(bTag * 0x9e3779b9u ^ 0x243f6a88u);
+	uint tSeed = mix32(bTag * 0x7f4a7c15u ^ 0xb7e15162u);
+	uint seedX = mix32(bTag * 0x85ebca6bu ^ 0x13198a2eu);
+	uint seedY = mix32(bTag * 0xc2b2ae35u ^ 0x03707344u);
+
+	uint t = frameIdx * uint(spp) + sampleIdx;
+	uint tShuffled = bitfieldReverse(reversedBitOwen(bitfieldReverse(t), tSeed));
+	uint z = base4OwenScramble(morton2D(px), zSeed);
+	return owenSobol2D(z ^ tShuffled, seedX, seedY);
 }
 
 vec3 sampleCosineHemisphere(vec2 xi, vec3 N) {
@@ -818,12 +893,16 @@ void main() {
 		return;
 	}
 
-	vec3 worldCell = floor(worldPos / voxelStep + 0.5);
+	ivec3 cellI = ivec3(floor(worldPos / voxelStep + 0.5));
+	uvec3 cellHash = pcg3d(uvec3(cellI));
 
 	int samples = clamp(uVolSamples, 1, 32);
-	float frameF = (uTemporalNoise != 0) ? float(uVolFrame & 255) : 0.0;
-	float jitPhi = fract(hash31(worldCell) + frameF * 0.61803398875) * 6.2831853;
-	float jitY = fract(hash31(worldCell + vec3(17.0, 31.0, 47.0)) + frameF * 0.7548776662);
+	uint volStep = (uTemporalNoise != 0)
+		? (uint(uVolFrame) / uint(max(uVolSliceStride, 1)))
+		: 0u;
+	vec2 volJit = owenSobol2D(volStep, cellHash.x, cellHash.y);
+	float jitPhi = volJit.x * 6.28318530718;
+	float jitY = volJit.y;
 	const float goldenAngle = 2.399963229728653;
 
 	bool hasTLAS = (uHasTLAS != 0);
@@ -1162,12 +1241,9 @@ void main() {
 	}
 
 	int spp = clamp(uRaysPerPixel, 1, 16);
-	float jt0 = ignNoise(vec2(px));
-	float jt1 = ignNoise(vec2(px.yx) + vec2(19.3, 41.7));
-	vec2 baseJitter = (uTemporalNoise != 0)
-		? vec2(fract(jt0 + float(uFrameIdx & 255) * 0.61803398875),
-			   fract(jt1 + float(uFrameIdx & 255) * 0.7548776662))
-		: vec2(jt0, jt1);
+	uint effFrame = (uTemporalNoise != 0)
+		? ((uCheckerboard != 0) ? (uint(uFrameIdx) >> 1u) : uint(uFrameIdx))
+		: 0u;
 
 	bool hasTLAS = (uHasTLAS != 0);
 	bool applyCull = (uRespectCullMode != 0);
@@ -1176,7 +1252,7 @@ void main() {
 
 	vec3 totalAccum = vec3(0.0);
 	vec3 rayOrigin = worldPos + N * max(uRayBias, dist * 0.001);
-	vec3 rayDir = sampleCosineHemisphere(r2Sample(0, baseJitter), N);
+	vec3 rayDir = sampleCosineHemisphere(sampleZBlueNoise(uvec2(px), effFrame, 0u, spp, 0u), N);
 	vec3 throughput = vec3(1.0);
 	vec3 sampleAccum = vec3(0.0);
 	float accumDist = dist;
@@ -1268,7 +1344,7 @@ void main() {
 					bounceRange *= uBounceDistFalloff;
 					remT = bounceRange;
 					rayOrigin = h.pos + hN * max(uRayBias, accumDist * 0.001);
-					vec2 bxi = r2Sample(s * 4 + bounce + 1, baseJitter);
+					vec2 bxi = sampleZBlueNoise(uvec2(px), effFrame, uint(s), spp, uint(bounce + 1));
 					rayDir = sampleCosineHemisphere(bxi, hN);
 					bounce++;
 					astep = 0;
@@ -1294,7 +1370,7 @@ void main() {
 			bounce = 0;
 			astep = 0;
 			rayOrigin = worldPos + N * max(uRayBias, dist * 0.001);
-			rayDir = sampleCosineHemisphere(r2Sample(s * 4, baseJitter), N);
+			rayDir = sampleCosineHemisphere(sampleZBlueNoise(uvec2(px), effFrame, uint(s), spp, 0u), N);
 		}
 	}
 
@@ -1307,11 +1383,15 @@ static const char *RECONSTRUCT_COMPUTE_GLSL = R"GLSL(
 layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout (rgba16f, binding = 0) writeonly uniform image2D uOutWork;
-layout (rgba16f, binding = 1) writeonly uniform image2D uOutFinal;
+layout (rgba32f, binding = 1) writeonly uniform image2D uOutMoments;
+layout (r32f, binding = 2) writeonly uniform image2D uOutVar;
+layout (rgba16f, binding = 3) writeonly uniform image2D uOutFinal;
 
 uniform sampler2D uRawTex;
 uniform sampler2D uHistoryTex;
+uniform sampler2D uPrevMomentsTex;
 uniform sampler2D uGNormalMask;
+uniform sampler2D uPrevGNormalMask;
 uniform sampler2D uGDepth;
 
 uniform mat4 uInvViewProj;
@@ -1322,23 +1402,16 @@ uniform int uCheckerboard;
 uniform int uTemporalAccum;
 uniform int uHistoryValid;
 uniform float uTemporalBlend;
+uniform int uWriteMoments;
+uniform int uWriteVar;
 uniform int uWriteFinal;
 
 float hdrLum(vec3 c) {
 	return dot(max(c, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
 }
 
-vec3 compressHDR(vec3 c) {
-	c = max(c, vec3(0.0));
-	return c / (1.0 + hdrLum(c));
-}
-
-vec3 uncompressHDR(vec3 c) {
-	c = max(c, vec3(0.0));
-	return c / max(1.0 - hdrLum(c), 1e-4);
-}
-
 vec3 rgbToYCoCg(vec3 c) {
+	c = max(c, vec3(0.0));
 	return vec3(
 		 0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
 		 0.5  * c.r - 0.5 * c.b,
@@ -1363,6 +1436,12 @@ vec3 clipAABB(vec3 aabbMin, vec3 aabbMax, vec3 hist) {
 	return hist;
 }
 
+vec3 worldPosFromDepth(ivec2 px, ivec2 sz, float d) {
+	vec2 uv = (vec2(px) + 0.5) / vec2(sz);
+	vec4 wp = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+	return wp.xyz / wp.w;
+}
+
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 sz = imageSize(uOutWork);
@@ -1375,35 +1454,46 @@ void main() {
 	if (centerDepth >= 0.99999 || dot(centerNR.xyz, centerNR.xyz) < 0.01 || centerNR.w < 0.5) {
 		vec4 skipVal = vec4(0.0, 0.0, 0.0, -1.0);
 		imageStore(uOutWork, px, skipVal);
+		if (uWriteMoments != 0) imageStore(uOutMoments, px, vec4(0.0));
+		if (uWriteVar != 0) imageStore(uOutVar, px, vec4(0.0));
 		if (uWriteFinal != 0) imageStore(uOutFinal, px, skipVal);
 		return;
 	}
 
 	vec3 centerN = normalize(centerNR.xyz);
-	vec2 uv = (vec2(px) + 0.5) / vec2(sz);
-	vec4 wp = uInvViewProj * vec4(uv * 2.0 - 1.0, centerDepth * 2.0 - 1.0, 1.0);
-	vec3 worldPos = wp.xyz / wp.w;
+	vec3 worldPos = worldPosFromDepth(px, sz, centerDepth);
 	float centerDist = length(uCamPos - worldPos);
+	float texelWorld = max(centerDist * (2.0 / float(max(sz.y, 1))), 0.005);
 
-	if (uCheckerboard != 0 && cur.a < -1.5) {
+	bool isUntracedChecker = (uCheckerboard != 0 && cur.a < -1.5);
+	if (isUntracedChecker) {
 		vec3 sumC = vec3(0.0);
 		float wSum = 0.0;
+		float sigmaP = texelWorld * 2.0;
+		float inv2SigmaP2 = 0.5 / (sigmaP * sigmaP);
 		const ivec2 offs[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
 		for (int i = 0; i < 4; i++) {
-			ivec2 np = clamp(px + offs[i], ivec2(0), sz - 1);
+			ivec2 np = px + offs[i];
+			if (np.x < 0 || np.y < 0 || np.x >= sz.x || np.y >= sz.y) continue;
 			vec4 nc = texelFetch(uRawTex, np, 0);
 			if (nc.a >= 0.0) {
 				vec4 nnr = texelFetch(uGNormalMask, np, 0);
-				if (dot(nnr.xyz, nnr.xyz) > 0.01) {
-					float relD = abs(centerDist - nc.a) / max(centerDist, 0.25);
-					float nw = pow(max(0.0, dot(centerN, normalize(nnr.xyz))), 16.0) * exp(-relD * relD * 250.0);
-					sumC += compressHDR(nc.rgb) * nw;
-					wSum += nw;
+				float ndp = texelFetch(uGDepth, np, 0).r;
+				if (ndp < 0.99999 && nnr.w >= 0.5 && dot(nnr.xyz, nnr.xyz) > 0.01) {
+					vec3 nN = normalize(nnr.xyz);
+					vec3 nPos = worldPosFromDepth(np, sz, ndp);
+					float nd = max(0.0, dot(centerN, nN));
+					float nd2 = nd * nd;
+					float nw = nd2 * nd2 * nd2 * nd2;
+					float pDist = max(abs(dot(nPos - worldPos, centerN)), abs(dot(nPos - worldPos, nN)));
+					float w = nw * exp(-(pDist * pDist) * inv2SigmaP2);
+					sumC += max(nc.rgb, vec3(0.0)) * w;
+					wSum += w;
 				}
 			}
 		}
 		if (wSum > 1e-5) {
-			cur = vec4(uncompressHDR(sumC / wSum), centerDist);
+			cur = vec4(sumC / wSum, centerDist);
 		} else {
 			vec3 bestC = vec3(0.0);
 			float bestScore = -1.0;
@@ -1417,7 +1507,7 @@ void main() {
 					float score = (0.1 + nd) / (0.01 + relD);
 					if (score > bestScore) {
 						bestScore = score;
-						bestC = nc.rgb;
+						bestC = max(nc.rgb, vec3(0.0));
 					}
 				}
 			}
@@ -1425,94 +1515,301 @@ void main() {
 		}
 	}
 
-	if (cur.a >= 0.0) {
-		vec3 m1 = vec3(0.0);
-		vec3 m2 = vec3(0.0);
-		vec3 nMin = vec3(1e10);
-		vec3 nMax = vec3(-1e10);
-		float cnt = 0.0;
+	vec3 m1 = vec3(0.0);
+	vec3 m2 = vec3(0.0);
+	vec3 nMin = vec3(1e10);
+	vec3 nMax = vec3(-1e10);
+	float lumM1 = 0.0;
+	float lumM2 = 0.0;
+	float cnt = 0.0;
+	float planeTol = max(texelWorld * 4.0, 0.08);
 
-		for (int dy = -1; dy <= 1; dy++) {
-			for (int dx = -1; dx <= 1; dx++) {
-				ivec2 np = clamp(px + ivec2(dx, dy), ivec2(0), sz - 1);
-				vec4 nc = texelFetch(uRawTex, np, 0);
-				if (nc.a >= 0.0) {
-					float relD = abs(centerDist - nc.a) / max(centerDist, 0.25);
-					if (relD < 0.25 || (dx == 0 && dy == 0)) {
-						vec3 yc = rgbToYCoCg(compressHDR(nc.rgb));
-						m1 += yc;
-						m2 += yc * yc;
-						nMin = min(nMin, yc);
-						nMax = max(nMax, yc);
-						cnt += 1.0;
-					}
-				}
+	for (int dy = -1; dy <= 1; dy++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			ivec2 np = px + ivec2(dx, dy);
+			if (np.x < 0 || np.y < 0 || np.x >= sz.x || np.y >= sz.y) continue;
+			vec4 nc = (dx == 0 && dy == 0) ? cur : texelFetch(uRawTex, np, 0);
+			if (nc.a < 0.0) continue;
+
+			if (dx != 0 || dy != 0) {
+				vec4 nNR = texelFetch(uGNormalMask, np, 0);
+				float ndp = texelFetch(uGDepth, np, 0).r;
+				if (ndp >= 0.99999 || nNR.w < 0.5 || dot(nNR.xyz, nNR.xyz) < 0.01) continue;
+				vec3 nN = normalize(nNR.xyz);
+				if (dot(centerN, nN) < 0.5) continue;
+				vec3 nPos = worldPosFromDepth(np, sz, ndp);
+				float pDist = max(abs(dot(nPos - worldPos, centerN)), abs(dot(nPos - worldPos, nN)));
+				if (pDist > planeTol) continue;
+			}
+
+			vec3 col = max(nc.rgb, vec3(0.0));
+			vec3 yc = rgbToYCoCg(col);
+			m1 += yc;
+			m2 += yc * yc;
+			nMin = min(nMin, yc);
+			nMax = max(nMax, yc);
+
+			float l = min(hdrLum(col), 200.0);
+			lumM1 += l;
+			lumM2 += l * l;
+			cnt += 1.0;
+		}
+	}
+
+	vec3 outRGB = max(cur.rgb, vec3(0.0));
+	float spatialVar = 0.0;
+	float histLen = 1.0;
+	float mu1 = min(hdrLum(outRGB), 200.0);
+	float mu2 = mu1 * mu1;
+
+	if (cnt > 0.5) {
+		vec3 mean = m1 / cnt;
+		vec3 stddev = sqrt(max(m2 / cnt - mean * mean, vec3(0.0)));
+		float lMean = lumM1 / cnt;
+		spatialVar = max(0.0, lumM2 / cnt - lMean * lMean);
+
+		vec3 curYC = rgbToYCoCg(outRGB);
+		if (!isUntracedChecker && cnt >= 3.0) {
+			float maxAllowedY = mean.x + max(stddev.x * 3.5, 0.35 * (1.0 + mean.x));
+			if (curYC.x > maxAllowedY && curYC.x > 1e-4) {
+				outRGB *= maxAllowedY / curYC.x;
+				curYC = rgbToYCoCg(outRGB);
 			}
 		}
 
-		if (cnt > 0.5) {
-			vec3 mean = m1 / cnt;
-			vec3 stddev = sqrt(max(m2 / cnt - mean * mean, vec3(0.0)));
-			vec3 curYC = rgbToYCoCg(compressHDR(cur.rgb));
+		if (uTemporalAccum != 0 && uHistoryValid != 0) {
+			vec4 prevClip = uPrevViewProj * vec4(worldPos, 1.0);
+			if (prevClip.w > 0.001) {
+				vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+				if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
+					float prevDist = length(uPrevCamPos - worldPos);
+					float distTol = max(0.08, prevDist * 0.05);
+					vec2 hCoord = prevUv * vec2(sz) - 0.5;
+					ivec2 hBase = ivec2(floor(hCoord));
+					vec2 hf = clamp(hCoord - vec2(hBase), vec2(0.0), vec2(1.0));
+					ivec2 hMax = sz - 1;
 
-			if (cnt >= 3.0) {
-				float maxAllowedY = mean.x + max(stddev.x * 2.5, 0.05);
-				if (curYC.x > maxAllowedY && curYC.x > 1e-4) {
-					curYC *= maxAllowedY / curYC.x;
-					cur.rgb = uncompressHDR(ycocgToRgb(curYC));
-				}
-			}
-
-			if (uTemporalAccum != 0 && uHistoryValid != 0) {
-				vec4 prevClip = uPrevViewProj * vec4(worldPos, 1.0);
-				if (prevClip.w > 0.001) {
-					vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
-					if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
-						float prevDist = length(uPrevCamPos - worldPos);
-						float distTol = max(0.10, prevDist * 0.06);
-						vec2 hCoord = prevUv * vec2(sz) - 0.5;
-						ivec2 hBase = ivec2(floor(hCoord));
-						vec2 hf = clamp(hCoord - vec2(hBase), vec2(0.0), vec2(1.0));
-						ivec2 hMax = sz - 1;
-
-						vec3 hSum = vec3(0.0);
-						float hwSum = 0.0;
-						for (int hy = 0; hy <= 1; hy++) {
-							float wy = (hy == 0) ? (1.0 - hf.y) : hf.y;
-							for (int hx = 0; hx <= 1; hx++) {
-								float wx = (hx == 0) ? (1.0 - hf.x) : hf.x;
-								vec4 hs = texelFetch(uHistoryTex, clamp(hBase + ivec2(hx, hy), ivec2(0), hMax), 0);
-								if (hs.a >= 0.0 && abs(prevDist - hs.a) < distTol) {
+					vec3 hSum = vec3(0.0);
+					vec3 momSum = vec3(0.0);
+					float hwSum = 0.0;
+					for (int hy = 0; hy <= 1; hy++) {
+						float wy = (hy == 0) ? (1.0 - hf.y) : hf.y;
+						for (int hx = 0; hx <= 1; hx++) {
+							float wx = (hx == 0) ? (1.0 - hf.x) : hf.x;
+							ivec2 hp = clamp(hBase + ivec2(hx, hy), ivec2(0), hMax);
+							vec4 hs = texelFetch(uHistoryTex, hp, 0);
+							if (hs.a >= 0.0 && abs(prevDist - hs.a) < distTol) {
+								vec4 pNR = texelFetch(uPrevGNormalMask, hp, 0);
+								if (pNR.w >= 0.5 && dot(pNR.xyz, pNR.xyz) > 0.01 && dot(centerN, normalize(pNR.xyz)) > 0.75) {
 									float w = wx * wy;
-									hSum += compressHDR(hs.rgb) * w;
+									hSum += max(hs.rgb, vec3(0.0)) * w;
+									momSum += texelFetch(uPrevMomentsTex, hp, 0).xyz * w;
 									hwSum += w;
 								}
 							}
 						}
+					}
 
-						if (hwSum > 1e-4) {
-							vec3 boxMin = max(nMin - vec3(0.015), mean - stddev * 1.75 - vec3(0.02));
-							vec3 boxMax = min(nMax + vec3(0.015), mean + stddev * 1.75 + vec3(0.02));
+					if (hwSum > 1e-4) {
+						vec3 histRGB = hSum / hwSum;
+						vec3 prevMom = momSum / hwSum;
+						float prevHistLen = clamp(prevMom.z, 1.0, 32.0);
+						histLen = isUntracedChecker
+							? min(prevHistLen + 0.5, 32.0)
+							: min(prevHistLen + 1.0, 32.0);
 
-							vec3 histYC = rgbToYCoCg(hSum / hwSum);
-							vec3 clippedYC = clipAABB(boxMin, boxMax, histYC);
-							vec3 outYC = mix(clippedYC, curYC, clamp(uTemporalBlend, 0.02, 1.0));
-							cur.rgb = uncompressHDR(ycocgToRgb(outYC));
+						float gamma = mix(1.25, 2.25, clamp((histLen - 1.0) / 8.0, 0.0, 1.0));
+						vec3 boxMin = mean - stddev * gamma - vec3(0.02);
+						vec3 boxMax = mean + stddev * gamma + vec3(0.02);
+
+						vec3 histYC = rgbToYCoCg(histRGB);
+						vec3 clippedYC = clipAABB(boxMin, boxMax, histYC);
+
+						float alpha = max(uTemporalBlend, 1.0 / histLen);
+						if (isUntracedChecker) {
+							alpha = min(alpha, 0.25) * 0.5;
 						}
+
+						vec3 outYC = mix(clippedYC, curYC, clamp(alpha, 0.02, 1.0));
+						outRGB = ycocgToRgb(outYC);
+
+						float lum = min(hdrLum(outRGB), 200.0);
+						float alphaM = max(uTemporalBlend, 1.0 / histLen);
+						mu1 = mix(prevMom.x, lum, alphaM);
+						mu2 = mix(prevMom.y, lum * lum, alphaM);
 					}
 				}
 			}
 		}
 	}
 
-	imageStore(uOutWork, px, cur);
-	if (uWriteFinal != 0) {
-		imageStore(uOutFinal, px, cur);
-	}
+	float tempVar = max(0.0, mu2 - mu1 * mu1);
+	float spatialWeight = clamp((4.0 - histLen) / 3.0, 0.0, 1.0);
+	float initVar = mix(tempVar, max(tempVar, spatialVar) * (1.0 + 2.0 * spatialWeight), spatialWeight);
+
+	vec4 outWorkVal = vec4(outRGB, centerDist);
+	imageStore(uOutWork, px, outWorkVal);
+	if (uWriteMoments != 0) imageStore(uOutMoments, px, vec4(mu1, mu2, histLen, 0.0));
+	if (uWriteVar != 0) imageStore(uOutVar, px, vec4(initVar, 0.0, 0.0, 0.0));
+	if (uWriteFinal != 0) imageStore(uOutFinal, px, outWorkVal);
 }
 )GLSL";
 
 static const char *DENOISE_COMPUTE_GLSL = R"GLSL(
+#version 430 core
+layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout (rgba16f, binding = 0) writeonly uniform image2D uOutTex;
+layout (r32f, binding = 1) writeonly uniform image2D uOutVar;
+
+uniform sampler2D uSrcTex;
+uniform sampler2D uVarTex;
+uniform sampler2D uGNormalMask;
+uniform sampler2D uGDepth;
+uniform mat4 uInvViewProj;
+uniform vec3 uCamPos;
+uniform int uStepSize;
+uniform int uPassIdx;
+uniform int uHasVarTex;
+uniform int uWriteVar;
+
+float hdrLum(vec3 c) {
+	return dot(max(c, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 worldPosFromDepth(ivec2 px, ivec2 sz, float d) {
+	vec2 uv = (vec2(px) + 0.5) / vec2(sz);
+	vec4 wp = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+	return wp.xyz / wp.w;
+}
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 sz = imageSize(uOutTex);
+	if (px.x >= sz.x || px.y >= sz.y) return;
+
+	vec4 center = texelFetch(uSrcTex, px, 0);
+	if (center.a < 0.0) {
+		imageStore(uOutTex, px, center);
+		if (uWriteVar != 0) imageStore(uOutVar, px, vec4(0.0));
+		return;
+	}
+
+	vec4 cNR = texelFetch(uGNormalMask, px, 0);
+	float cDepth = texelFetch(uGDepth, px, 0).r;
+	if (cDepth >= 0.99999 || dot(cNR.xyz, cNR.xyz) < 0.01 || cNR.w < 0.5) {
+		imageStore(uOutTex, px, center);
+		if (uWriteVar != 0) imageStore(uOutVar, px, vec4(0.0));
+		return;
+	}
+
+	vec3 cN = normalize(cNR.xyz);
+	vec3 cPos = worldPosFromDepth(px, sz, cDepth);
+	vec3 cRGB = max(center.rgb, vec3(0.0));
+	float cLum = hdrLum(cRGB);
+
+	float filteredVar = 0.0;
+	float centerVar = 0.0;
+	if (uHasVarTex != 0) {
+		centerVar = max(0.0, texelFetch(uVarTex, px, 0).r);
+		const float g3[3] = float[3](0.25, 0.5, 0.25);
+		float varSum = 0.0;
+		float varW = 0.0;
+		for (int vy = -1; vy <= 1; vy++) {
+			for (int vx = -1; vx <= 1; vx++) {
+				ivec2 vp = clamp(px + ivec2(vx, vy), ivec2(0), sz - 1);
+				float w = g3[vx + 1] * g3[vy + 1];
+				varSum += max(0.0, texelFetch(uVarTex, vp, 0).r) * w;
+				varW += w;
+			}
+		}
+		filteredVar = varSum / max(varW, 1e-6);
+	} else {
+		float lm1 = cLum;
+		float lm2 = cLum * cLum;
+		float lcnt = 1.0;
+		for (int vy = -1; vy <= 1; vy++) {
+			for (int vx = -1; vx <= 1; vx++) {
+				if (vx == 0 && vy == 0) continue;
+				ivec2 vp = px + ivec2(vx, vy);
+				if (vp.x < 0 || vp.y < 0 || vp.x >= sz.x || vp.y >= sz.y) continue;
+				vec4 vc = texelFetch(uSrcTex, vp, 0);
+				if (vc.a < 0.0) continue;
+				vec4 vNR = texelFetch(uGNormalMask, vp, 0);
+				if (vNR.w < 0.5 || dot(vNR.xyz, vNR.xyz) < 0.01) continue;
+				if (dot(cN, normalize(vNR.xyz)) < 0.7) continue;
+				float vl = min(hdrLum(vc.rgb), 200.0);
+				lm1 += vl;
+				lm2 += vl * vl;
+				lcnt += 1.0;
+			}
+		}
+		float lmean = lm1 / lcnt;
+		filteredVar = max(0.0, lm2 / lcnt - lmean * lmean);
+		centerVar = filteredVar;
+	}
+
+	float phiL = (uPassIdx == 0) ? 4.0 : 3.2;
+	float sigmaL = phiL * sqrt(max(filteredVar, 0.0)) + 0.01 * (1.0 + cLum);
+	float invTwoSigmaL2 = 0.5 / (sigmaL * sigmaL);
+
+	float texelWorld = max(center.a * (2.0 / float(max(sz.y, 1))), 0.005);
+	float sigmaPlane = texelWorld * (1.25 + 0.35 * float(uStepSize));
+	float invTwoSigmaPlane2 = 0.5 / (sigmaPlane * sigmaPlane);
+
+	const float k1d[5] = float[5](1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
+	float centerW = k1d[2] * k1d[2];
+	vec3 sumC = cRGB * centerW;
+	float sumW = centerW;
+	float sumW2V = centerW * centerW * centerVar;
+
+	for (int dy = -2; dy <= 2; dy++) {
+		for (int dx = -2; dx <= 2; dx++) {
+			if (dx == 0 && dy == 0) continue;
+			ivec2 np = px + ivec2(dx, dy) * uStepSize;
+			if (np.x < 0 || np.y < 0 || np.x >= sz.x || np.y >= sz.y) continue;
+
+			vec4 nc = texelFetch(uSrcTex, np, 0);
+			if (nc.a < 0.0) continue;
+
+			vec4 nNR = texelFetch(uGNormalMask, np, 0);
+			float nDepth = texelFetch(uGDepth, np, 0).r;
+			if (nDepth >= 0.99999 || nNR.w < 0.5 || dot(nNR.xyz, nNR.xyz) < 0.01) continue;
+
+			vec3 nN = normalize(nNR.xyz);
+			float nd = max(0.0, dot(cN, nN));
+			float nd2 = nd * nd;
+			float nd4 = nd2 * nd2;
+			float nw = nd4 * nd4 * nd2;
+			if (nw < 1e-4) continue;
+
+			vec3 nPos = worldPosFromDepth(np, sz, nDepth);
+			vec3 deltaP = nPos - cPos;
+			float planeDist = max(abs(dot(deltaP, cN)), abs(dot(deltaP, nN)));
+
+			vec3 nRGB = max(nc.rgb, vec3(0.0));
+			float dl = cLum - hdrLum(nRGB);
+
+			float kw = k1d[dx + 2] * k1d[dy + 2];
+			float w = kw * nw * exp(-(planeDist * planeDist) * invTwoSigmaPlane2 - (dl * dl) * invTwoSigmaL2);
+
+			sumC += nRGB * w;
+			sumW += w;
+
+			float nVar = (uHasVarTex != 0) ? max(0.0, texelFetch(uVarTex, np, 0).r) : filteredVar;
+			sumW2V += w * w * nVar;
+		}
+	}
+
+	imageStore(uOutTex, px, vec4(sumC / max(sumW, 1e-6), center.a));
+	if (uWriteVar != 0) {
+		float outVar = sumW2V / max(sumW * sumW, 1e-6);
+		imageStore(uOutVar, px, vec4(outVar, 0.0, 0.0, 0.0));
+	}
+}
+)GLSL";
+
+static const char *KUWAHARA_COMPUTE_GLSL = R"GLSL(
 #version 430 core
 layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -1522,21 +1819,13 @@ uniform sampler2D uSrcTex;
 uniform sampler2D uGNormalMask;
 uniform sampler2D uGDepth;
 uniform mat4 uInvViewProj;
-uniform vec3 uCamPos;
-uniform int uStepSize;
+uniform int uRadius;
+uniform float uSharpness;
 
-float hdrLum(vec3 c) {
-	return dot(max(c, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
-}
-
-vec3 compressHDR(vec3 c) {
-	c = max(c, vec3(0.0));
-	return c / (1.0 + hdrLum(c));
-}
-
-vec3 uncompressHDR(vec3 c) {
-	c = max(c, vec3(0.0));
-	return c / max(1.0 - hdrLum(c), 1e-4);
+vec3 worldPosFromDepth(ivec2 px, ivec2 sz, float d) {
+	vec2 uv = (vec2(px) + 0.5) / vec2(sz);
+	vec4 wp = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+	return wp.xyz / wp.w;
 }
 
 void main() {
@@ -1558,58 +1847,107 @@ void main() {
 	}
 
 	vec3 cN = normalize(cNR.xyz);
-	vec2 cuv = (vec2(px) + 0.5) / vec2(sz);
-	vec4 cwp = uInvViewProj * vec4(cuv * 2.0 - 1.0, cDepth * 2.0 - 1.0, 1.0);
-	vec3 cPos = cwp.xyz / cwp.w;
+	vec3 cPos = worldPosFromDepth(px, sz, cDepth);
+	vec3 cRGB = max(center.rgb, vec3(0.0));
 
-	vec3 cComp = compressHDR(center.rgb);
-	float cLum = hdrLum(cComp);
+	int R = clamp(uRadius, 1, 6);
+	int R2 = R * R;
+	float sigmaR = max(0.55 * float(R), 0.75);
+	float invTwoSigmaR2 = 0.5 / (sigmaR * sigmaR);
 
-	float sigmaL = max(0.22, cLum * 0.75 + 0.12);
-	float sigmaPlane = max(0.02, center.a * 0.012);
-	float invTwoSigmaL2 = 0.5 / (sigmaL * sigmaL);
+	float texelWorld = max(center.a * (2.0 / float(max(sz.y, 1))), 0.005);
+	float sigmaPlane = texelWorld * (1.25 + 0.35 * float(R));
 	float invTwoSigmaPlane2 = 0.5 / (sigmaPlane * sigmaPlane);
-	float invCenterDist = 1.0 / max(center.a, 0.25);
 
-	const float k1d[3] = float[3](0.25, 0.5, 0.25);
-	const float centerW = 0.25;
-	vec3 sumC = cComp * centerW;
-	float wSum = centerW;
+	const vec2 dirs[8] = vec2[8](
+		vec2( 1.0,  0.0),
+		vec2( 0.70710678,  0.70710678),
+		vec2( 0.0,  1.0),
+		vec2(-0.70710678,  0.70710678),
+		vec2(-1.0,  0.0),
+		vec2(-0.70710678, -0.70710678),
+		vec2( 0.0, -1.0),
+		vec2( 0.70710678, -0.70710678)
+	);
 
-	for (int dy = -1; dy <= 1; dy++) {
-		for (int dx = -1; dx <= 1; dx++) {
+	vec3 m1[8];
+	vec3 m2[8];
+	float wSum[8];
+	const float centerSeedW = 0.125;
+	vec3 cRGB2 = cRGB * cRGB;
+	for (int k = 0; k < 8; k++) {
+		m1[k] = cRGB * centerSeedW;
+		m2[k] = cRGB2 * centerSeedW;
+		wSum[k] = centerSeedW;
+	}
+
+	for (int dy = -R; dy <= R; dy++) {
+		for (int dx = -R; dx <= R; dx++) {
 			if (dx == 0 && dy == 0) continue;
-			ivec2 np = clamp(px + ivec2(dx, dy) * uStepSize, ivec2(0), sz - 1);
+			int r2 = dx * dx + dy * dy;
+			if (r2 > R2) continue;
+
+			ivec2 np = px + ivec2(dx, dy);
+			if (np.x < 0 || np.y < 0 || np.x >= sz.x || np.y >= sz.y) continue;
+
 			vec4 nc = texelFetch(uSrcTex, np, 0);
 			if (nc.a < 0.0) continue;
 
 			vec4 nNR = texelFetch(uGNormalMask, np, 0);
 			float nDepth = texelFetch(uGDepth, np, 0).r;
-			if (nDepth >= 0.99999 || dot(nNR.xyz, nNR.xyz) < 0.01 || nNR.w < 0.5) continue;
+			if (nDepth >= 0.99999 || nNR.w < 0.5 || dot(nNR.xyz, nNR.xyz) < 0.01) continue;
 
-			vec2 nuv = (vec2(np) + 0.5) / vec2(sz);
-			vec4 nwp = uInvViewProj * vec4(nuv * 2.0 - 1.0, nDepth * 2.0 - 1.0, 1.0);
-			vec3 nPos = nwp.xyz / nwp.w;
+			vec3 nN = normalize(nNR.xyz);
+			float nd = max(0.0, dot(cN, nN));
+			float nd2 = nd * nd;
+			float nd4 = nd2 * nd2;
+			float nw = nd4 * nd4 * nd2;
+			if (nw < 1e-4) continue;
 
-			float kw = k1d[dx + 1] * k1d[dy + 1];
-			float nd = max(0.0, dot(cN, normalize(nNR.xyz)));
-			float planeDist = abs(dot(nPos - cPos, cN));
-			float relD = abs(center.a - nc.a) * invCenterDist;
+			vec3 nPos = worldPosFromDepth(np, sz, nDepth);
+			vec3 deltaP = nPos - cPos;
+			float planeDist = max(abs(dot(deltaP, cN)), abs(dot(deltaP, nN)));
 
-			vec3 nComp = compressHDR(nc.rgb);
-			float dl = cLum - hdrLum(nComp);
+			float radialW = exp(-float(r2) * invTwoSigmaR2);
+			float geoW = radialW * nw * exp(-(planeDist * planeDist) * invTwoSigmaPlane2);
+			if (geoW < 1e-5) continue;
 
-			float exponent = -((1.0 - nd) * 18.0)
-							 - (planeDist * planeDist) * invTwoSigmaPlane2
-							 - (relD * relD) * 200.0
-							 - (dl * dl) * invTwoSigmaL2;
-			float w = kw * exp(exponent);
-			sumC += nComp * w;
-			wSum += w;
+			vec3 nRGB = max(nc.rgb, vec3(0.0));
+			vec3 nRGB2 = nRGB * nRGB;
+			vec2 u = vec2(float(dx), float(dy)) * inversesqrt(float(r2));
+
+			for (int k = 0; k < 8; k++) {
+				float d = max(0.0, dot(u, dirs[k]));
+				if (d > 0.0) {
+					float d2 = d * d;
+					float sw = geoW * (d2 * d2 * d2);
+					m1[k] += nRGB * sw;
+					m2[k] += nRGB2 * sw;
+					wSum[k] += sw;
+				}
+			}
 		}
 	}
 
-	imageStore(uOutTex, px, vec4(uncompressHDR(sumC / wSum), center.a));
+	vec3 outRGB = vec3(0.0);
+	float totalW = 0.0;
+	float sharp = max(uSharpness, 0.5);
+
+	for (int k = 0; k < 8; k++) {
+		float ws = wSum[k];
+		if (ws <= centerSeedW + 1e-4) continue;
+		vec3 mean = m1[k] / ws;
+		vec3 varRGB = max(vec3(0.0), m2[k] / ws - mean * mean);
+		float relVar = (varRGB.r + varRGB.g + varRGB.b) / max(dot(mean, mean) + 0.0025, 0.0025);
+		float q = 1.0 + sharp * relVar * 16.0;
+		float q2 = q * q;
+		float sectorW = ws / (q2 * q2);
+		outRGB += mean * sectorW;
+		totalW += sectorW;
+	}
+
+	vec3 finalRGB = (totalW > 1e-6) ? (outRGB / totalW) : cRGB;
+	imageStore(uOutTex, px, vec4(finalRGB, center.a));
 }
 )GLSL";
 
@@ -1676,10 +2014,10 @@ void main() {
 						if (lnm.w < 0.5 || dot(lnm.xyz, lnm.xyz) < 0.01) continue;
 
 						float rd = abs(fullDist - s.a) * invD;
-						float dw = exp(-rd * rd * 180.0);
+						float dw = exp(-rd * rd * 60.0);
 						float nd = max(0.0, dot(fullN, normalize(lnm.xyz)));
 						float nd2 = nd * nd;
-						float nw = nd2 * nd2 * nd2 * nd2;
+						float nw = nd2 * nd2;
 						float w = wx * wy * dw * nw;
 
 						irradSum += s.rgb * w;

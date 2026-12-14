@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef RTAO_EDITOR_PLUGIN_H
 #define RTAO_EDITOR_PLUGIN_H
 

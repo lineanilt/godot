@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef MOTION_BLUR_SHADERS_H
 #define MOTION_BLUR_SHADERS_H
 

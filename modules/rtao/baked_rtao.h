@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef BAKED_RTAO_H
 #define BAKED_RTAO_H
 

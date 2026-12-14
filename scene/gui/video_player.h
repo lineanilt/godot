@@ -67,9 +67,12 @@ class VideoPlayer : public Control {
 	bool loops;
 	int buffering_ms;
 	int audio_track;
+	int subtitle_track;
 	int bus_index;
 
 	StringName bus;
+
+	void _stream_changed();
 
 	void _mix_audio();
 	static int _audio_mix_callback(void *p_udata, const float *p_data, int p_frames);
@@ -115,6 +118,9 @@ public:
 
 	void set_audio_track(int p_track);
 	int get_audio_track() const;
+
+	void set_subtitle_track(int p_track);
+	int get_subtitle_track() const;
 
 	void set_buffering_msec(int p_msec);
 	int get_buffering_msec() const;

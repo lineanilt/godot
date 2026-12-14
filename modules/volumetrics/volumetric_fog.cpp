@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "volumetric_fog.h"
 
 #include "baked_fog_volume.h"

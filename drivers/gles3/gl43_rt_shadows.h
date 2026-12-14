@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef GL43_RT_SHADOWS_H
 #define GL43_RT_SHADOWS_H
 

@@ -89,6 +89,7 @@ const char *GDScriptTokenizer::token_names[TK_MAX] = {
 	"return",
 	"match",
 	"func",
+	"lambda",
 	"class",
 	"class_name",
 	"extends",
@@ -194,6 +195,7 @@ static const _kws _keyword_list[] = {
 	{ GDScriptTokenizer::TK_OP_AND, "and" },
 	//func
 	{ GDScriptTokenizer::TK_PR_FUNCTION, "func" },
+	{ GDScriptTokenizer::TK_PR_LAMBDA, "lambda" },
 	{ GDScriptTokenizer::TK_PR_CLASS, "class" },
 	{ GDScriptTokenizer::TK_PR_CLASS_NAME, "class_name" },
 	{ GDScriptTokenizer::TK_PR_EXTENDS, "extends" },
@@ -375,6 +377,7 @@ bool GDScriptTokenizer::is_token_literal(int p_offset, bool variable_safe) const
 		case TK_PR_ENUM:
 		case TK_PR_PRELOAD:
 		case TK_PR_FUNCTION:
+		case TK_PR_LAMBDA:
 		case TK_PR_EXTENDS:
 		case TK_PR_ASSERT:
 		case TK_PR_YIELD:

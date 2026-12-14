@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef RTAO_SHADERS_H
 #define RTAO_SHADERS_H
 

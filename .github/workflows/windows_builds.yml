@@ -7,6 +7,7 @@ env:
   # Only used for the cache key. Increment version to force clean build.
   GODOT_BASE_BRANCH: 3.x
   SCONSFLAGS: verbose=yes warnings=no werror=no debug_symbols=no use_mingw=yes
+  FFMPEG_WIN_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl-shared.zip
 
 concurrency:
   group: ci-${{github.actor}}-${{github.head_ref || github.run_number}}-${{github.ref}}-windows
@@ -39,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Dependenecies & Setup
+      - name: Install Dependencies & Setup
         shell: bash
         run: |
           sudo dpkg --add-architecture i386
@@ -51,7 +52,6 @@ jobs:
               libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
               libspeechd-dev speech-dispatcher scons
 
-
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
 
@@ -60,7 +60,6 @@ jobs:
           # Download the SDK (Headers and static libs)
           wget https://github.com/godotengine/godot-mono-builds/releases/download/release-ae49eba/windows-x86_64.zip
           unzip -q windows-x86_64.zip -d mono_win64
-
 
           wget https://github.com/godotengine/godot-mono-builds/releases/download/release-ae49eba/bcl-desktop-win32.zip
           unzip -q bcl-desktop-win32.zip -d temp_bcl
@@ -76,7 +75,12 @@ jobs:
           # Clean up
           rm -rf temp_bcl bcl-desktop-win32.zip
 
-
+          # Download LGPL FFmpeg (Windows x64)
+          wget -q "${{ env.FFMPEG_WIN_URL }}" -O ffmpeg_win64.zip
+          unzip -q ffmpeg_win64.zip -d ffmpeg_win64_tmp
+          mkdir -p "${{ github.workspace }}/ffmpeg_win64"
+          mv ffmpeg_win64_tmp/*/* "${{ github.workspace }}/ffmpeg_win64/"
+          rm -rf ffmpeg_win64_tmp ffmpeg_win64.zip
 
       - name: Download Mono Glue
         uses: actions/download-artifact@v4
@@ -87,6 +91,8 @@ jobs:
       # Pass 2: Rebuild with glue
       - name: Compilation (mono_glue=yes)
         uses: ./.github/actions/godot-build
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg_win64
         with:
           sconsflags: ${{ env.SCONSFLAGS }} ${{ matrix.sconsflags }} mono_glue=yes mono_prefix=${{ github.workspace }}/mono_win64/desktop-windows-x86_64-release mono_static=yes copy_mono_root=yes
           platform: windows
@@ -102,6 +108,10 @@ jobs:
 
           # Strip the Windows executable to save size
           x86_64-w64-mingw32-strip bin/*.exe || true
+
+          # Bundle LGPL FFmpeg DLLs (skip ffmpeg.exe / ffprobe.exe)
+          cp "${{ github.workspace }}/ffmpeg_win64/bin"/av*.dll bin/
+          cp "${{ github.workspace }}/ffmpeg_win64/bin"/sw*.dll bin/
 
       - name: Upload artifact
         uses: ./.github/actions/upload-artifact

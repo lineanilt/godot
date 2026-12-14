@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "register_types.h"
 #include "core/class_db.h"
 #include "core/project_settings.h"

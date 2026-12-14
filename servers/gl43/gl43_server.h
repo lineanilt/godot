@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #ifndef GL43_SERVER_H
 #define GL43_SERVER_H
 

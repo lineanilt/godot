@@ -7,6 +7,7 @@ env:
   # Only used for the cache key. Increment version to force clean build.
   GODOT_BASE_BRANCH: 3.x
   SCONSFLAGS: verbose=yes warnings=all use_llvm=yes linker=lld
+  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-lgpl-shared.tar.xz
 
 concurrency:
   group: ci-${{github.actor}}-${{github.head_ref || github.run_number}}-${{github.ref}}-linux
@@ -30,7 +31,14 @@ jobs:
           sudo apt-get install --no-install-recommends build-essential pkg-config libx11-dev \
               libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
               libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
-              libspeechd-dev speech-dispatcher
+              libspeechd-dev speech-dispatcher xz-utils
+
+      - name: Download LGPL FFmpeg (Linux x64)
+        run: |
+          wget -q "${{ env.FFMPEG_URL }}" -O ffmpeg.tar.xz
+          mkdir -p "${{ github.workspace }}/ffmpeg_linux64"
+          tar -xf ffmpeg.tar.xz --strip-components=1 -C "${{ github.workspace }}/ffmpeg_linux64"
+          rm -f ffmpeg.tar.xz
 
       - name: Free disk space on runner
         run: |
@@ -54,6 +62,8 @@ jobs:
       # Build the stub (mono_glue=no)
       - name: Compilation (Editor Stub)
         uses: ./.github/actions/godot-build
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg_linux64
         with:
           sconsflags: ${{ env.SCONSFLAGS }} module_mono_enabled=yes mono_static=yes mono_glue=no
           platform: linuxbsd
@@ -68,6 +78,8 @@ jobs:
 
       # Generate glue using the stub
       - name: Generate Mono glue code
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/ffmpeg_linux64/lib
         run: |
           DRI_PRIME=0 xvfb-run ./bin/godot.x11.opt.tools.64.llvm.mono --generate-mono-glue modules/mono/glue
 
@@ -99,17 +111,6 @@ jobs:
             requires-glue: true
             artifact: true
 
-          # Sanitizers job left commented out like your original, but keeping structure intact
-          # - name: Editor and sanitizers (target=debug, tools=yes, use_asan=yes, use_ubsan=yes, linker=gold)
-          #   cache-name: linux-editor-sanitizers
-          #   target: debug
-          #   tools: true
-          #   sconsflags: use_asan=yes use_ubsan=yes linker=gold
-          #   test: true
-          #   bin: "./bin/godot.x11.tools.64s"
-          #   requires-glue: false
-          #   artifact: false
-
           - name: Template w/ Mono (target=release, tools=no)
             cache-name: linux-template-mono
             target: release
@@ -117,14 +118,6 @@ jobs:
             sconsflags: module_mono_enabled=yes mono_static=yes mono_glue=yes debug_symbols=no
             requires-glue: true
             artifact: true
-
-          # - name: Minimal template (target=release, tools=no, everything disabled)
-          #   cache-name: linux-template-minimal
-          #   target: release
-          #   tools: false
-          #   sconsflags: modules_enabled_by_default=no disable_3d=yes disable_advanced_gui=yes deprecated=no minizip=no debug_symbols=no
-          #   requires-glue: false
-          #   artifact: false
 
     steps:
       - uses: actions/checkout@v4
@@ -137,7 +130,14 @@ jobs:
           sudo apt-get install --no-install-recommends build-essential pkg-config libx11-dev \
               libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
               libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
-              libspeechd-dev speech-dispatcher
+              libspeechd-dev speech-dispatcher xz-utils
+
+      - name: Download LGPL FFmpeg (Linux x64)
+        run: |
+          wget -q "${{ env.FFMPEG_URL }}" -O ffmpeg.tar.xz
+          mkdir -p "${{ github.workspace }}/ffmpeg_linux64"
+          tar -xf ffmpeg.tar.xz --strip-components=1 -C "${{ github.workspace }}/ffmpeg_linux64"
+          rm -f ffmpeg.tar.xz
 
       - name: Free disk space on runner
         run: |
@@ -168,6 +168,8 @@ jobs:
       # Single compilation pass now handles Mono properly
       - name: Compilation
         uses: ./.github/actions/godot-build
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg_linux64
         with:
           sconsflags: ${{ env.SCONSFLAGS }} ${{ matrix.sconsflags }}
           platform: linuxbsd
@@ -189,18 +191,24 @@ jobs:
 
       - name: Open and close editor
         if: ${{ matrix.test }}
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/ffmpeg_linux64/lib
         run: |
           DRI_PRIME=0 xvfb-run ${{ matrix.bin }} --audio-driver Dummy -e -q --path test_project 2>&1 | tee sanitizers_log.txt || true
           misc/scripts/check_ci_log.py sanitizers_log.txt
 
       - name: Run project
         if: ${{ matrix.test }}
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/ffmpeg_linux64/lib
         run: |
           DRI_PRIME=0 xvfb-run ${{ matrix.bin }} 30 --video-driver GLES3 --audio-driver Dummy --path test_project 2>&1 | tee sanitizers_log.txt || true
           misc/scripts/check_ci_log.py sanitizers_log.txt
 
       - name: Check for class reference updates
         if: ${{ matrix.test }}
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/ffmpeg_linux64/lib
         run: |
           echo "Running --doctool to see if this changes the public API without updating the documentation."
           echo -e "If a diff is shown, it means that your code/doc changes are incomplete and you should update the class reference with --doctool.\n\n"
@@ -212,6 +220,8 @@ jobs:
         run: |
           strip bin/godot.*
           chmod +x bin/godot.*
+          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libav*.so* bin/
+          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libsw*.so* bin/
 
       - name: Upload artifact
         uses: ./.github/actions/upload-artifact

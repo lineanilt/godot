@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "glsl_shader.h"
 
 #include "core/os/file_access.h"

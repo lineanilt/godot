@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef RT_REFLECTIONS_H
 #define RT_REFLECTIONS_H
 

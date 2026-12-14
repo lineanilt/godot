@@ -41,7 +41,9 @@
 #ifdef TOOLS_ENABLED
 #include "core/os/keyboard.h"
 #include "editor/bindings_generator.h"
+#include "editor/csharp_lsp_client.h"
 #include "editor/csharp_project.h"
+#include "editor/editor_file_system.h"
 #include "editor/editor_node.h"
 #include "editor/editor_settings.h"
 #include "editor/node_dock.h"
@@ -134,6 +136,9 @@ void CSharpLanguage::init() {
 }
 
 void CSharpLanguage::finish() {
+#ifdef TOOLS_ENABLED
+	CSharpLspClient::destroy_singleton();
+#endif
 	finalizing = true;
 
 	// Make sure all script binding gchandles are released before finalizing GDMono
@@ -652,6 +657,11 @@ void CSharpLanguage::pre_unsafe_unreference(Object *p_obj) {
 }
 
 void CSharpLanguage::frame() {
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint()) {
+		CSharpLspClient::get_singleton()->poll();
+	}
+#endif
 	if (gdmono && gdmono->is_runtime_initialized() && gdmono->get_core_api_assembly() != NULL) {
 		const Ref<gdmono::MonoGCHandle> &task_scheduler_handle = GDMonoCache::cached_data.task_scheduler_handle;
 
@@ -1041,6 +1051,7 @@ void CSharpLanguage::reload_assemblies(bool p_soft_reload) {
 #ifdef TOOLS_ENABLED
 	// FIXME: Hack to refresh editor in order to display new properties and signals. See if there is a better alternative.
 	if (Engine::get_singleton()->is_editor_hint()) {
+		CSharpLspClient::get_singleton()->restart();
 		EditorNode::get_singleton()->get_inspector()->update_tree();
 		NodeDock::singleton->update_lists();
 	}
@@ -1104,6 +1115,652 @@ Error CSharpLanguage::open_in_external_editor(const Ref<Script> &p_script, int p
 bool CSharpLanguage::overrides_external_editor() {
 	return get_godotsharp_editor()->call("OverridesExternalEditor");
 }
+
+static bool _cs_is_ident_char(CharType p_c) {
+	return (p_c >= 'a' && p_c <= 'z') || (p_c >= 'A' && p_c <= 'Z') || (p_c >= '0' && p_c <= '9') || p_c == '_';
+}
+
+static void _cs_collect_res_files(EditorFileSystemDirectory *p_dir, List<ScriptCodeCompletionOption> *r_options) {
+	if (!p_dir) {
+		return;
+	}
+	for (int i = 0; i < p_dir->get_file_count(); i++) {
+		ScriptCodeCompletionOption opt(p_dir->get_file_path(i), ScriptCodeCompletionOption::KIND_FILE_PATH);
+		r_options->push_back(opt);
+	}
+	for (int i = 0; i < p_dir->get_subdir_count(); i++) {
+		_cs_collect_res_files(p_dir->get_subdir(i), r_options);
+	}
+}
+
+static GDMonoClass *_cs_resolve_class_by_name(const String &p_name) {
+	if (p_name.empty()) {
+		return nullptr;
+	}
+
+	String mapped = p_name;
+	if (mapped == "string") {
+		mapped = "String";
+	} else if (mapped == "int") {
+		mapped = "Int32";
+	} else if (mapped == "float") {
+		mapped = "Single";
+	} else if (mapped == "double") {
+		mapped = "Double";
+	} else if (mapped == "bool") {
+		mapped = "Boolean";
+	} else if (mapped == "byte") {
+		mapped = "Byte";
+	} else if (mapped == "long") {
+		mapped = "Int64";
+	} else if (mapped == "object") {
+		mapped = "Object";
+	}
+
+	GDMonoAssembly *core_api = GDMono::get_singleton()->get_core_api_assembly();
+	if (core_api) {
+		GDMonoClass *c = core_api->get_class(BINDINGS_NAMESPACE, mapped);
+		if (c) {
+			return c;
+		}
+		c = core_api->get_class(BINDINGS_NAMESPACE_COLLECTIONS, mapped);
+		if (c) {
+			return c;
+		}
+	}
+
+	GDMonoAssembly *proj = GDMono::get_singleton()->get_project_assembly();
+	if (proj) {
+		GDMonoClass *c = proj->get_object_derived_class(mapped);
+		if (c) {
+			return c;
+		}
+		c = proj->get_class("", mapped);
+		if (c) {
+			return c;
+		}
+	}
+
+	GDMonoAssembly *corlib = GDMono::get_singleton()->get_corlib_assembly();
+	if (corlib) {
+		GDMonoClass *c = corlib->get_class("System", mapped);
+		if (c) {
+			return c;
+		}
+	}
+
+	return nullptr;
+}
+
+static String _cs_extract_class_name(const String &p_code) {
+	int idx = p_code.find("class ");
+	if (idx == -1) {
+		return String();
+	}
+	int pos = idx + 6;
+	while (pos < p_code.length() && (p_code[pos] == ' ' || p_code[pos] == '\t')) {
+		pos++;
+	}
+	String name;
+	while (pos < p_code.length() && _cs_is_ident_char(p_code[pos])) {
+		name += p_code[pos];
+		pos++;
+	}
+	return name;
+}
+
+static String _cs_extract_base_class_name(const String &p_code) {
+	int idx = p_code.find("class ");
+	if (idx == -1) {
+		return String();
+	}
+	int colon = p_code.find(":", idx);
+	int brace = p_code.find("{", idx);
+	if (colon == -1 || (brace != -1 && colon > brace)) {
+		return String();
+	}
+	int pos = colon + 1;
+	while (pos < p_code.length() && (p_code[pos] == ' ' || p_code[pos] == '\t' || p_code[pos] == '\n' || p_code[pos] == '\r')) {
+		pos++;
+	}
+	String base;
+	while (pos < p_code.length() && (_cs_is_ident_char(p_code[pos]) || p_code[pos] == '.')) {
+		base += p_code[pos];
+		pos++;
+	}
+	int dot = base.find_last(".");
+	if (dot != -1) {
+		base = base.substr(dot + 1, base.length() - dot - 1);
+	}
+	return base;
+}
+
+static void _cs_collect_class_members(GDMonoClass *p_class, bool p_static_only, bool p_include_bases, Map<String, ScriptCodeCompletionOption> &r_opts) {
+	GDMonoClass *cur = p_class;
+	while (cur) {
+		if (mono_class_is_enum(cur->get_mono_ptr())) {
+			Vector<MonoClassField *> efields = cur->get_enum_fields();
+			for (int i = 0; i < efields.size(); i++) {
+				String ename = String::utf8(mono_field_get_name(efields[i]));
+				ScriptCodeCompletionOption opt(ename, ScriptCodeCompletionOption::KIND_ENUM);
+				r_opts.insert(opt.display, opt);
+			}
+			break;
+		}
+
+		const Vector<GDMonoField *> &fields = cur->get_all_fields();
+		for (int i = 0; i < fields.size(); i++) {
+			if (p_static_only && !fields[i]->is_static()) {
+				continue;
+			}
+			String fname = fields[i]->get_name();
+			if (fname.begins_with("<")) {
+				continue; // backing field
+			}
+			ScriptCodeCompletionOption opt(fname, ScriptCodeCompletionOption::KIND_MEMBER);
+			r_opts.insert(opt.display, opt);
+		}
+
+		const Vector<GDMonoProperty *> &props = cur->get_all_properties();
+		for (int i = 0; i < props.size(); i++) {
+			if (p_static_only && !props[i]->is_static()) {
+				continue;
+			}
+			ScriptCodeCompletionOption opt(props[i]->get_name(), ScriptCodeCompletionOption::KIND_MEMBER);
+			r_opts.insert(opt.display, opt);
+		}
+
+		const Vector<GDMonoMethod *> &methods = cur->get_all_methods();
+		for (int i = 0; i < methods.size(); i++) {
+			if (p_static_only && !methods[i]->is_static()) {
+				continue;
+			}
+			String mname = methods[i]->get_name();
+			if (mname.begins_with(".") || mname.begins_with("get_") || mname.begins_with("set_") || mname.begins_with("add_") || mname.begins_with("remove_") || mname.begins_with("op_")) {
+				continue;
+			}
+			MethodInfo mi = methods[i]->get_method_info();
+			ScriptCodeCompletionOption opt(mname, ScriptCodeCompletionOption::KIND_FUNCTION);
+			opt.insert_text = mi.arguments.size() > 0 ? (mname + "(") : (mname + "()");
+			r_opts.insert(opt.display, opt);
+		}
+
+		const Vector<GDMonoClass *> &delegates = cur->get_all_delegates();
+		for (int i = 0; i < delegates.size(); i++) {
+			ScriptCodeCompletionOption opt(delegates[i]->get_name(), ScriptCodeCompletionOption::KIND_SIGNAL);
+			r_opts.insert(opt.display, opt);
+		}
+
+		if (!p_include_bases) {
+			break;
+		}
+		cur = cur->get_parent_class();
+	}
+}
+
+static void _cs_scan_locals_before_cursor(const String &p_prefix, Map<String, String> &r_local_types) {
+	// Scan backward within the enclosing brace block / signature for simple C# local & param declarations
+	int start = MAX(0, p_prefix.length() - 4096);
+	String slice = p_prefix.substr(start, p_prefix.length() - start);
+	Vector<String> tokens;
+	String cur;
+	for (int i = 0; i < slice.length(); i++) {
+		CharType c = slice[i];
+		if (_cs_is_ident_char(c) || c == '<' || c == '>' || c == '.' || c == '[' || c == ']') {
+			cur += c;
+		} else {
+			if (!cur.empty()) {
+				tokens.push_back(cur);
+				cur = String();
+			}
+			if (c == '(' || c == ')' || c == '{' || c == '}' || c == '=' || c == ';' || c == ',') {
+				tokens.push_back(String::chr(c));
+			}
+		}
+	}
+	if (!cur.empty()) {
+		tokens.push_back(cur);
+	}
+
+	for (int i = 0; i + 1 < tokens.size(); i++) {
+		const String &t0 = tokens[i];
+		const String &t1 = tokens[i + 1];
+		if (t0.empty() || t1.empty() || !_cs_is_ident_char(t1[0])) {
+			continue;
+		}
+		if (t0 == "return" || t0 == "new" || t0 == "else" || t0 == "if" || t0 == "for" || t0 == "while" || t0 == "using" || t0 == "public" || t0 == "private" || t0 == "protected" || t0 == "override" || t0 == "static" || t0 == "await") {
+			continue;
+		}
+		if (t1 == "in" || t1 == "as" || t1 == "is" || t1 == "get" || t1 == "set") {
+			continue;
+		}
+		if (!_cs_is_ident_char(t0[0])) {
+			continue;
+		}
+
+		// Pattern: var x = GetNode<Type>(...) or var x = new Type(...)
+		if (t0 == "var" && i + 3 < tokens.size() && tokens[i + 2] == "=") {
+			const String &rhs = tokens[i + 3];
+			if (rhs.begins_with("GetNode<") || rhs.begins_with("GetNodeOrNull<")) {
+				int lt = rhs.find("<");
+				int gt = rhs.find_last(">");
+				if (lt != -1 && gt > lt + 1) {
+					r_local_types[t1] = rhs.substr(lt + 1, gt - lt - 1);
+					continue;
+				}
+			} else if (rhs == "new" && i + 4 < tokens.size()) {
+				String new_type = tokens[i + 4];
+				int lt = new_type.find("<");
+				if (lt != -1) {
+					new_type = new_type.substr(0, lt);
+				}
+				r_local_types[t1] = new_type;
+				continue;
+			}
+			r_local_types[t1] = String();
+		} else {
+			// Pattern: TypeName varName (= / ; / , / ))
+			bool next_ok = (i + 2 >= tokens.size()) || tokens[i + 2] == "=" || tokens[i + 2] == ";" || tokens[i + 2] == "," || tokens[i + 2] == ")" || tokens[i + 2] == "in";
+			if (next_ok) {
+				String type_name = t0;
+				int dot = type_name.find_last(".");
+				if (dot != -1) {
+					type_name = type_name.substr(dot + 1, type_name.length() - dot - 1);
+				}
+				int lt = type_name.find("<");
+				if (lt != -1) {
+					type_name = type_name.substr(0, lt);
+				}
+				r_local_types[t1] = type_name;
+			}
+		}
+	}
+}
+
+bool CSharpLanguage::validate(const String &p_script, int &r_line_error, int &r_col_error, String &r_test_error, const String &p_path, List<String> *r_functions, List<ScriptLanguage::Warning> *r_warnings, Set<int> *r_safe_lines) const {
+	if (p_path.empty() || !EditorSettings::get_singleton() || !bool(EDITOR_GET("mono/editor/lsp/enabled"))) {
+		return true;
+	}
+
+	int cursor_pos = p_script.find_char(0xFFFF);
+	String clean_code = (cursor_pos == -1) ? p_script : (p_script.substr(0, cursor_pos) + p_script.substr(cursor_pos + 1, p_script.length() - cursor_pos - 1));
+
+	Vector<CSharpLspClient::LspDiagnostic> diags;
+	CSharpLspClient::get_singleton()->get_diagnostics(p_path, clean_code, diags, 250);
+
+	Vector<CSharpLspClient::LspDiagnostic> errors;
+	Vector<CSharpLspClient::LspDiagnostic> warnings_list;
+
+	for (int i = 0; i < diags.size(); i++) {
+		if (diags[i].severity == 1) {
+			errors.push_back(diags[i]);
+		} else if (diags[i].severity == 2) {
+			warnings_list.push_back(diags[i]);
+		}
+	}
+
+	// Sort errors by line/col so the earliest error is always primary
+	for (int i = 0; i < errors.size(); i++) {
+		for (int j = i + 1; j < errors.size(); j++) {
+			if (errors[j].line < errors[i].line || (errors[j].line == errors[i].line && errors[j].col < errors[i].col)) {
+				CSharpLspClient::LspDiagnostic tmp = errors[i];
+				errors.write[i] = errors[j];
+				errors.write[j] = tmp;
+			}
+		}
+	}
+
+	static Map<String, String> last_printed_errors;
+	bool has_error = errors.size() > 0;
+	String multiline_errors;
+
+	for (int i = 0; i < errors.size(); i++) {
+		const CSharpLspClient::LspDiagnostic &d = errors[i];
+		String msg = d.message.replace("\r\n", "\n").strip_edges();
+		String full_msg = d.code.empty() ? msg : (d.code + ": " + msg);
+
+		if (i == 0) {
+			r_line_error = d.line + 1;
+			r_col_error = d.col + 1;
+			multiline_errors = full_msg;
+		} else {
+			multiline_errors += vformat("\nLine %d:%d: %s", d.line + 1, d.col + 1, full_msg);
+			if (r_warnings) {
+				ScriptLanguage::Warning w;
+				w.line = d.line + 1;
+				w.code = 0;
+				w.string_code = "ERROR";
+				w.message = full_msg.replace("\n", " ");
+				r_warnings->push_back(w);
+			}
+		}
+	}
+
+	if (has_error) {
+		r_test_error = multiline_errors;
+		if (!last_printed_errors.has(p_path) || last_printed_errors[p_path] != multiline_errors) {
+			last_printed_errors[p_path] = multiline_errors;
+			_err_print_error("CSharpLanguage::validate", p_path.utf8().get_data(), r_line_error, multiline_errors.utf8().get_data(), ERR_HANDLER_SCRIPT);
+		}
+	} else {
+		last_printed_errors.erase(p_path);
+	}
+
+	if (r_warnings) {
+		for (int i = 0; i < warnings_list.size(); i++) {
+			const CSharpLspClient::LspDiagnostic &d = warnings_list[i];
+			ScriptLanguage::Warning w;
+			w.line = d.line + 1;
+			w.code = 0;
+			w.string_code = d.code.empty() ? "CS_WARNING" : d.code;
+			w.message = d.message.replace("\r\n", "\n").strip_edges();
+			r_warnings->push_back(w);
+		}
+	}
+
+	return !has_error;
+}
+
+Error CSharpLanguage::complete_code(const String &p_code, const String &p_path, Object *p_owner, List<ScriptCodeCompletionOption> *r_options, bool &r_force, String &r_call_hint) {
+	r_force = false;
+
+	int cursor_pos = p_code.find_char(0xFFFF);
+	String clean_code;
+	if (cursor_pos == -1) {
+		clean_code = p_code;
+		cursor_pos = p_code.length();
+	} else {
+		clean_code = p_code.substr(0, cursor_pos) + p_code.substr(cursor_pos + 1, p_code.length() - cursor_pos - 1);
+	}
+
+	String prefix = clean_code.substr(0, cursor_pos);
+
+	// 1. Check Godot-specific string completions (GetNode / GD.Load / ResourceLoader.Load)
+	int line_start = prefix.find_last("\n") + 1;
+	String cur_line = prefix.substr(line_start, prefix.length() - line_start);
+	bool in_quotes = false;
+	int quote_idx = -1;
+	for (int i = 0; i < cur_line.length(); i++) {
+		if (cur_line[i] == '"' && (i == 0 || cur_line[i - 1] != '\\')) {
+			in_quotes = !in_quotes;
+			if (in_quotes) {
+				quote_idx = i;
+			}
+		}
+	}
+
+	if (in_quotes && quote_idx >= 0) {
+		String before_quote = cur_line.substr(0, quote_idx).strip_edges();
+		if (before_quote.ends_with("GetNode(") || before_quote.ends_with("GetNodeOrNull(") || before_quote.ends_with("HasNode(") ||
+				(before_quote.find("GetNode<") != -1 && before_quote.ends_with(">(")) ||
+				(before_quote.find("GetNodeOrNull<") != -1 && before_quote.ends_with(">("))) {
+			if (p_owner) {
+				List<String> opts;
+				p_owner->get_argument_options("get_node", 0, &opts);
+				for (List<String>::Element *E = opts.front(); E; E = E->next()) {
+					String opt = E->get().strip_edges();
+					if (opt.is_quoted()) {
+						opt = opt.unquote();
+					}
+					r_options->push_back(ScriptCodeCompletionOption(opt, ScriptCodeCompletionOption::KIND_NODE_PATH));
+				}
+
+				List<PropertyInfo> props;
+				ProjectSettings::get_singleton()->get_property_list(&props);
+				for (List<PropertyInfo>::Element *E = props.front(); E; E = E->next()) {
+					String s = E->get().name;
+					if (s.begins_with("autoload/")) {
+						r_options->push_back(ScriptCodeCompletionOption("/root/" + s.get_slice("/", 1), ScriptCodeCompletionOption::KIND_NODE_PATH));
+					}
+				}
+			}
+			r_force = r_options->size() > 0;
+			return OK;
+		}
+
+		if (before_quote.ends_with("Load(") || (before_quote.find("Load<") != -1 && before_quote.ends_with(">(")) ||
+				cur_line.substr(quote_idx + 1, cur_line.length() - quote_idx - 1).begins_with("res://")) {
+			if (EditorFileSystem::get_singleton() && EditorFileSystem::get_singleton()->get_filesystem()) {
+				_cs_collect_res_files(EditorFileSystem::get_singleton()->get_filesystem(), r_options);
+			}
+			r_force = r_options->size() > 0;
+			return OK;
+		}
+	}
+
+	// Compute 0-based LSP (line, utf16 character) & check if inside call parentheses
+	int lsp_line = 0;
+	int lsp_char = 0;
+	int paren_depth = 0;
+	for (int i = 0; i < prefix.length(); i++) {
+		CharType c = prefix[i];
+		if (c == '\n') {
+			lsp_line++;
+			lsp_char = 0;
+		} else {
+			lsp_char += (c > 0xFFFF) ? 2 : 1;
+		}
+		if (c == '(') {
+			paren_depth++;
+		} else if (c == ')' && paren_depth > 0) {
+			paren_depth--;
+		}
+	}
+
+	// 2. Try external LSP if enabled
+	if (!p_path.empty() && EditorSettings::get_singleton() && bool(EDITOR_GET("mono/editor/lsp/enabled"))) {
+		int timeout_ms = EDITOR_GET("mono/editor/lsp/timeout_msec");
+		Error lsp_err = CSharpLspClient::get_singleton()->complete(p_path, clean_code, lsp_line, lsp_char, paren_depth > 0, r_options, r_call_hint, timeout_ms);
+		if (lsp_err == OK && (!r_options->empty() || !r_call_hint.empty())) {
+			r_force = false;
+			return OK;
+		}
+	}
+
+	// 3. Fallback: Native GDMono reflection + lightweight C# buffer scanner
+	if (!gdmono || !gdmono->is_runtime_initialized()) {
+		return OK;
+	}
+
+	String class_name = _cs_extract_class_name(clean_code);
+	String base_name = _cs_extract_base_class_name(clean_code);
+	GDMonoClass *script_cls = !class_name.empty() ? _cs_resolve_class_by_name(class_name) : nullptr;
+	GDMonoClass *base_cls = script_cls ? script_cls->get_parent_class() : _cs_resolve_class_by_name(base_name);
+
+	// Check `override ` completion
+	String stripped_line = cur_line.strip_edges();
+	if (stripped_line.find("override ") != -1 && stripped_line.ends_with("override") == false) {
+		int ov_idx = cur_line.find("override ");
+		String after_ov = cur_line.substr(ov_idx + 9, cur_line.length() - ov_idx - 9).strip_edges();
+		if (after_ov.find("(") == -1 && after_ov.find(" ") == -1) {
+			StringName native_base = base_name;
+			if (script_cls) {
+				GDMonoClass *n = GDMonoUtils::get_class_native_base(script_cls);
+				if (n) {
+					native_base = NATIVE_GDMONOCLASS_NAME(n);
+				}
+			}
+			if (!ClassDB::class_exists(native_base)) {
+				native_base = String("_") + native_base;
+			}
+			if (ClassDB::class_exists(native_base)) {
+				List<MethodInfo> virtuals;
+				ClassDB::get_virtual_methods(native_base, &virtuals);
+				for (List<MethodInfo>::Element *E = virtuals.front(); E; E = E->next()) {
+					const MethodInfo &mi = E->get();
+					String ret = mi.return_val.type == Variant::NIL && !(mi.return_val.usage & PROPERTY_USAGE_NIL_IS_VARIANT) ? "void" : variant_type_to_managed_name(mi.return_val.class_name != StringName() ? String(mi.return_val.class_name) : Variant::get_type_name(mi.return_val.type));
+					String sig = ret + " " + mi.name + "(";
+					for (int i = 0; i < mi.arguments.size(); i++) {
+						if (i > 0) {
+							sig += ", ";
+						}
+						const PropertyInfo &pi = mi.arguments[i];
+						String arg_type = variant_type_to_managed_name(pi.class_name != StringName() ? String(pi.class_name) : Variant::get_type_name(pi.type));
+						sig += arg_type + " " + escape_csharp_keyword(pi.name);
+					}
+					sig += ")";
+					ScriptCodeCompletionOption opt(sig, ScriptCodeCompletionOption::KIND_FUNCTION);
+					r_options->push_back(opt);
+				}
+				r_force = true;
+				return OK;
+			}
+		}
+	}
+
+	// Scan current partial identifier & check for '.' access
+	int word_start = cur_line.length();
+	while (word_start > 0 && _cs_is_ident_char(cur_line[word_start - 1])) {
+		word_start--;
+	}
+
+	Map<String, ScriptCodeCompletionOption> opts_map;
+	Map<String, String> local_types;
+	_cs_scan_locals_before_cursor(prefix, local_types);
+
+	if (word_start > 0 && cur_line[word_start - 1] == '.') {
+		int recv_end = word_start - 1;
+		int recv_start = recv_end;
+		while (recv_start > 0 && _cs_is_ident_char(cur_line[recv_start - 1])) {
+			recv_start--;
+		}
+		String receiver = cur_line.substr(recv_start, recv_end - recv_start);
+
+		if (receiver == "this") {
+			if (script_cls) {
+				_cs_collect_class_members(script_cls, false, true, opts_map);
+			} else if (base_cls) {
+				_cs_collect_class_members(base_cls, false, true, opts_map);
+			}
+		} else if (receiver == "base") {
+			if (base_cls) {
+				_cs_collect_class_members(base_cls, false, true, opts_map);
+			}
+		} else if (!receiver.empty()) {
+			GDMonoClass *static_cls = _cs_resolve_class_by_name(receiver);
+			if (static_cls) {
+				_cs_collect_class_members(static_cls, true, true, opts_map);
+			} else {
+				GDMonoClass *var_cls = nullptr;
+				if (local_types.has(receiver) && !local_types[receiver].empty()) {
+					var_cls = _cs_resolve_class_by_name(local_types[receiver]);
+				}
+				if (!var_cls && script_cls) {
+					GDMonoClass *walk = script_cls;
+					while (walk) {
+						GDMonoField *f = walk->get_field(receiver);
+						if (f && f->get_type().type_class) {
+							var_cls = f->get_type().type_class;
+							break;
+						}
+						GDMonoProperty *p = walk->get_property(receiver);
+						if (p && p->get_type().type_class) {
+							var_cls = p->get_type().type_class;
+							break;
+						}
+						walk = walk->get_parent_class();
+					}
+				}
+				if (var_cls) {
+					_cs_collect_class_members(var_cls, false, true, opts_map);
+				}
+			}
+		}
+	} else {
+		// Bare identifiers
+		for (Map<String, String>::Element *E = local_types.front(); E; E = E->next()) {
+			ScriptCodeCompletionOption opt(E->key(), ScriptCodeCompletionOption::KIND_VARIABLE);
+			opts_map.insert(opt.display, opt);
+		}
+		if (script_cls) {
+			_cs_collect_class_members(script_cls, false, true, opts_map);
+		} else if (base_cls) {
+			_cs_collect_class_members(base_cls, false, true, opts_map);
+		}
+
+		List<StringName> class_list;
+		ClassDB::get_class_list(&class_list);
+		for (List<StringName>::Element *E = class_list.front(); E; E = E->next()) {
+			String cname = String(E->get());
+			if (cname.begins_with("_")) {
+				cname = cname.substr(1, cname.length() - 1);
+			}
+			ScriptCodeCompletionOption opt(cname, ScriptCodeCompletionOption::KIND_CLASS);
+			opts_map.insert(opt.display, opt);
+		}
+
+		List<String> keywords;
+		get_reserved_words(&keywords);
+		for (List<String>::Element *E = keywords.front(); E; E = E->next()) {
+			ScriptCodeCompletionOption opt(E->get(), ScriptCodeCompletionOption::KIND_PLAIN_TEXT);
+			opts_map.insert(opt.display, opt);
+		}
+	}
+
+	for (Map<String, ScriptCodeCompletionOption>::Element *E = opts_map.front(); E; E = E->next()) {
+		r_options->push_back(E->get());
+	}
+
+	return OK;
+}
+
+Error CSharpLanguage::lookup_code(const String &p_code, const String &p_symbol, const String &p_path, Object *p_owner, LookupResult &r_result) {
+	int cursor_pos = p_code.find_char(0xFFFF);
+	String clean_code;
+	if (cursor_pos == -1) {
+		clean_code = p_code;
+		cursor_pos = p_code.length();
+	} else {
+		clean_code = p_code.substr(0, cursor_pos) + p_code.substr(cursor_pos + 1, p_code.length() - cursor_pos - 1);
+	}
+
+	// 1. Try external LSP definition lookup
+	if (!p_path.empty() && EditorSettings::get_singleton() && bool(EDITOR_GET("mono/editor/lsp/enabled"))) {
+		String prefix = clean_code.substr(0, cursor_pos);
+		int lsp_line = 0;
+		int lsp_char = 0;
+		for (int i = 0; i < prefix.length(); i++) {
+			CharType c = prefix[i];
+			if (c == '\n') {
+				lsp_line++;
+				lsp_char = 0;
+			} else {
+				lsp_char += (c > 0xFFFF) ? 2 : 1;
+			}
+		}
+
+		String def_file;
+		int def_line = 0;
+		int timeout_ms = EDITOR_GET("mono/editor/lsp/timeout_msec");
+		if (CSharpLspClient::get_singleton()->lookup_definition(p_path, clean_code, lsp_line, lsp_char, def_file, def_line, timeout_ms) == OK) {
+			String res_path = ProjectSettings::get_singleton()->localize_path(def_file);
+			if (res_path.begins_with("res://") && FileAccess::exists(res_path)) {
+				r_result.type = LookupResult::RESULT_SCRIPT_LOCATION;
+				r_result.location = def_line;
+				r_result.script = ResourceLoader::load(res_path);
+				return OK;
+			}
+		}
+	}
+
+	// 2. Fallback to Godot built-in class docs
+	if (ClassDB::class_exists(p_symbol) || ClassDB::class_exists("_" + p_symbol)) {
+		r_result.type = LookupResult::RESULT_CLASS;
+		r_result.class_name = p_symbol;
+		return OK;
+	}
+
+	for (int i = 0; i < Variant::VARIANT_MAX; i++) {
+		Variant::Type t = Variant::Type(i);
+		if (Variant::get_type_name(t) == p_symbol) {
+			r_result.type = LookupResult::RESULT_CLASS;
+			r_result.class_name = Variant::get_type_name(t);
+			return OK;
+		}
+	}
+
+	return ERR_CANT_RESOLVE;
+}
 #endif
 
 void CSharpLanguage::thread_enter() {
@@ -1158,6 +1815,11 @@ void CSharpLanguage::_on_scripts_domain_unloaded() {
 
 #ifdef TOOLS_ENABLED
 void CSharpLanguage::_editor_init_callback() {
+	EDITOR_DEF("mono/editor/lsp/enabled", true);
+	EDITOR_DEF("mono/editor/lsp/command", "csharp-ls");
+	EDITOR_DEF("mono/editor/lsp/arguments", "");
+	EDITOR_DEF("mono/editor/lsp/timeout_msec", 1500);
+
 	register_editor_internal_calls();
 
 	// Initialize GodotSharpEditor
@@ -1562,6 +2224,9 @@ void CSharpInstance::get_properties_state_for_reloading(List<Pair<StringName, Va
 	get_property_list(&pinfo);
 
 	for (List<PropertyInfo>::Element *E = pinfo.front(); E; E = E->next()) {
+		if (E->get().usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY)) {
+			continue;
+		}
 		Pair<StringName, Variant> state_pair;
 		state_pair.first = E->get().name;
 
@@ -2257,6 +2922,34 @@ void CSharpScript::_update_member_info_no_exports() {
 }
 #endif
 
+static void _push_member_export_meta(IMonoClassMember *p_member, OrderedHashMap<StringName, PropertyInfo> &r_member_info, List<PropertyInfo> *p_exported_members_cache, int &r_meta_counter) {
+	if (p_member->has_attribute(CACHED_CLASS(ExportGroupAttribute))) {
+		MonoObject *group_attr = p_member->get_attribute(CACHED_CLASS(ExportGroupAttribute));
+		String group_name = CACHED_FIELD(ExportGroupAttribute, name)->get_string_value(group_attr);
+		String group_prefix = CACHED_FIELD(ExportGroupAttribute, prefix)->get_string_value(group_attr);
+
+		PropertyInfo group_prop(Variant::NIL, group_name, PROPERTY_HINT_NONE, group_prefix, PROPERTY_USAGE_GROUP);
+		r_member_info[vformat("@group_%d_%s", r_meta_counter++, group_name)] = group_prop;
+		if (p_exported_members_cache) {
+			p_exported_members_cache->push_front(group_prop);
+		}
+	}
+
+	if (p_member->has_attribute(CACHED_CLASS(ExportCategoryAttribute))) {
+		MonoObject *cat_attr = p_member->get_attribute(CACHED_CLASS(ExportCategoryAttribute));
+		String cat_name = CACHED_FIELD(ExportCategoryAttribute, name)->get_string_value(cat_attr);
+		if (cat_name.empty()) {
+			cat_name = "Script Variables";
+		}
+
+		PropertyInfo cat_prop(Variant::NIL, cat_name, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_CATEGORY);
+		r_member_info[vformat("@category_%d_%s", r_meta_counter++, cat_name)] = cat_prop;
+		if (p_exported_members_cache) {
+			p_exported_members_cache->push_front(cat_prop);
+		}
+	}
+}
+
 bool CSharpScript::_update_exports(PlaceHolderScriptInstance *p_instance_to_update) {
 #ifdef TOOLS_ENABLED
 	bool is_editor = Engine::get_singleton()->is_editor_hint();
@@ -2324,6 +3017,7 @@ bool CSharpScript::_update_exports(PlaceHolderScriptInstance *p_instance_to_upda
 #endif
 
 		GDMonoClass *top = script_class;
+		int meta_counter = 0;
 
 		while (top && top != native) {
 			PropertyInfo prop_info;
@@ -2341,6 +3035,7 @@ bool CSharpScript::_update_exports(PlaceHolderScriptInstance *p_instance_to_upda
 
 					if (exported) {
 #ifdef TOOLS_ENABLED
+						List<PropertyInfo> *cache_ptr = is_editor ? &exported_members_cache : nullptr;
 						if (is_editor) {
 							exported_members_cache.push_front(prop_info);
 
@@ -2348,7 +3043,10 @@ bool CSharpScript::_update_exports(PlaceHolderScriptInstance *p_instance_to_upda
 								exported_members_defval_cache[member_name] = GDMonoMarshal::mono_object_to_variant(field->get_value(tmp_object));
 							}
 						}
+#else
+						List<PropertyInfo> *cache_ptr = nullptr;
 #endif
+						_push_member_export_meta(field, member_info, cache_ptr, meta_counter);
 
 #if defined(TOOLS_ENABLED) || defined(DEBUG_ENABLED)
 						exported_members_names.insert(member_name);
@@ -2369,6 +3067,7 @@ bool CSharpScript::_update_exports(PlaceHolderScriptInstance *p_instance_to_upda
 
 					if (exported) {
 #ifdef TOOLS_ENABLED
+						List<PropertyInfo> *cache_ptr = is_editor ? &exported_members_cache : nullptr;
 						if (is_editor) {
 							exported_members_cache.push_front(prop_info);
 							if (tmp_object) {
@@ -2382,7 +3081,10 @@ bool CSharpScript::_update_exports(PlaceHolderScriptInstance *p_instance_to_upda
 								}
 							}
 						}
+#else
+						List<PropertyInfo> *cache_ptr = nullptr;
 #endif
+						_push_member_export_meta(property, member_info, cache_ptr, meta_counter);
 
 #if defined(TOOLS_ENABLED) || defined(DEBUG_ENABLED)
 						exported_members_names.insert(member_name);
@@ -2603,6 +3305,16 @@ bool CSharpScript::_get_member_export(IMonoClassMember *p_member, bool p_inspect
 #endif
 
 	r_prop_info = PropertyInfo(variant_type, (String)p_member->get_name(), hint, hint_string, PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_SCRIPT_VARIABLE);
+
+#ifdef TOOLS_ENABLED
+	if (p_member->has_attribute(CACHED_CLASS(ExportTooltipAttribute))) {
+		MonoObject *tooltip_attr = p_member->get_attribute(CACHED_CLASS(ExportTooltipAttribute));
+		r_prop_info.tooltip = CACHED_FIELD(ExportTooltipAttribute, tooltip)->get_string_value(tooltip_attr);
+	} else {
+		r_prop_info.tooltip = CACHED_FIELD(ExportAttribute, tooltip)->get_string_value(attr);
+	}
+#endif
+
 	r_exported = true;
 
 	return true;
@@ -3422,6 +4134,7 @@ Error ResourceFormatSaverCSharpScript::save(const String &p_path, const RES &p_r
 			CSharpProject::add_item(GodotSharpDirs::get_project_csproj_path(),
 					"Compile",
 					ProjectSettings::get_singleton()->globalize_path(p_path));
+			CSharpLspClient::get_singleton()->restart();
 		} else {
 			ERR_PRINT("C# project could not be created; cannot add file: '" + p_path + "'.");
 		}

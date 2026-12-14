@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef VOLUMETRIC_FOG_H
 #define VOLUMETRIC_FOG_H
 

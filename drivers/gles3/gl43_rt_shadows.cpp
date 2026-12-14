@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "gl43_rt_shadows.h"
 
 #include "core/engine.h"

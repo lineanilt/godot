@@ -3362,8 +3362,9 @@ FRAGMENT_SHADER_CODE
 	light_attenuation = mix(shadow_color_contact.rgb, vec3(1.0), lightmap_sample.a);
 #endif //ubershader-runtime
 
-	float depth_z = -vertex.z;
 #ifdef LIGHT_DIRECTIONAL_SHADOW //ubershader-runtime
+#if !defined(SHADOWS_DISABLED)
+	float depth_z = -vertex.z;
 #if defined(SHADOW_MODE_PCSS)
 	if (use_rt_shadows) {
 		vec3 rts_shadow = sample_rts_directional(depth_z);
@@ -3375,7 +3376,6 @@ FRAGMENT_SHADER_CODE
 	} else
 #endif
 	{
-#if !defined(SHADOWS_DISABLED)
 
 	float value;
 #ifdef LIGHT_USE_PSSM4 //ubershader-runtime

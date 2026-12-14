@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "shared_gl43_context.h"
 
 #include "core/os/dir_access.h"

@@ -1981,6 +1981,7 @@ Error GDScriptCompiler::_parse_class_level(GDScript *p_script, const GDScriptPar
 			prop_info.hint_string = export_info.hint_string;
 			prop_info.usage = export_info.usage;
 #ifdef TOOLS_ENABLED
+			prop_info.tooltip = export_info.tooltip;
 			if (p_class->variables[i].default_value.get_type() != Variant::NIL) {
 				p_script->member_default_values[name] = p_class->variables[i].default_value;
 			}

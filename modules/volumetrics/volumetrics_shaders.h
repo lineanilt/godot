@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef VOLUMETRICS_SHADERS_H
 #define VOLUMETRICS_SHADERS_H
 

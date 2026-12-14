@@ -56,6 +56,7 @@ public:
 	virtual void seek(float p_time) = 0;
 
 	virtual void set_audio_track(int p_idx) = 0;
+	virtual void set_subtitle_track(int p_idx) {}
 
 	virtual Ref<Texture> get_texture() const = 0;
 	virtual void update(float p_delta) = 0;
@@ -71,6 +72,7 @@ class VideoStream : public Resource {
 
 public:
 	virtual void set_audio_track(int p_track) = 0;
+	virtual void set_subtitle_track(int p_track) {}
 	virtual Ref<VideoStreamPlayback> instance_playback() = 0;
 };
 

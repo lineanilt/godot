@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "local_fog_volume.h"
 
 #include "core/math/math_funcs.h"

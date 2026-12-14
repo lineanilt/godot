@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #include "rtgi.h"
 #include "rtgi_shaders.h"
 
@@ -55,6 +57,9 @@
 #ifndef GL_RGBA16F
 #define GL_RGBA16F 0x881A
 #endif
+#ifndef GL_RGBA32F
+#define GL_RGBA32F 0x8814
+#endif
 #ifndef GL_R32F
 #define GL_R32F 0x822E
 #endif
@@ -106,6 +111,12 @@ void RTGI::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_temporal_noise"), &RTGI::get_temporal_noise);
 	ClassDB::bind_method(D_METHOD("set_spatial_denoise_passes", "passes"), &RTGI::set_spatial_denoise_passes);
 	ClassDB::bind_method(D_METHOD("get_spatial_denoise_passes"), &RTGI::get_spatial_denoise_passes);
+	ClassDB::bind_method(D_METHOD("set_kuwahara_denoise", "enable"), &RTGI::set_kuwahara_denoise);
+	ClassDB::bind_method(D_METHOD("get_kuwahara_denoise"), &RTGI::get_kuwahara_denoise);
+	ClassDB::bind_method(D_METHOD("set_kuwahara_radius", "radius"), &RTGI::set_kuwahara_radius);
+	ClassDB::bind_method(D_METHOD("get_kuwahara_radius"), &RTGI::get_kuwahara_radius);
+	ClassDB::bind_method(D_METHOD("set_kuwahara_sharpness", "sharpness"), &RTGI::set_kuwahara_sharpness);
+	ClassDB::bind_method(D_METHOD("get_kuwahara_sharpness"), &RTGI::get_kuwahara_sharpness);
 	ClassDB::bind_method(D_METHOD("set_firefly_clamp", "clamp"), &RTGI::set_firefly_clamp);
 	ClassDB::bind_method(D_METHOD("get_firefly_clamp"), &RTGI::get_firefly_clamp);
 
@@ -254,6 +265,9 @@ void RTGI::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::REAL, "temporal_blend", PROPERTY_HINT_RANGE, "0.02,1.0,0.02"), "set_temporal_blend", "get_temporal_blend");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "temporal_noise"), "set_temporal_noise", "get_temporal_noise");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "spatial_denoise_passes", PROPERTY_HINT_RANGE, "0,5,1"), "set_spatial_denoise_passes", "get_spatial_denoise_passes");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "kuwahara_denoise"), "set_kuwahara_denoise", "get_kuwahara_denoise");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "kuwahara_radius", PROPERTY_HINT_RANGE, "1,6,1"), "set_kuwahara_radius", "get_kuwahara_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "kuwahara_sharpness", PROPERTY_HINT_RANGE, "0.5,16.0,0.5"), "set_kuwahara_sharpness", "get_kuwahara_sharpness");
 	ADD_PROPERTY(PropertyInfo(Variant::REAL, "firefly_clamp", PROPERTY_HINT_RANGE, "0.0,50.0,0.5"), "set_firefly_clamp", "get_firefly_clamp");
 
 	ADD_GROUP("Tracing & Bounces", "");
@@ -363,6 +377,10 @@ void RTGI::_validate_property(PropertyInfo &property) const {
 	} else if ((property.name == "custom_sky_energy" || property.name == "custom_sky_rotation") && custom_sky_mode == SKY_MODE_ENVIRONMENT) {
 		property.usage = PROPERTY_USAGE_NOEDITOR;
 	} else if (property.name == "temporal_blend" && !temporal_accumulation) {
+		property.usage = PROPERTY_USAGE_NOEDITOR;
+	} else if (!kuwahara_denoise &&
+			   (property.name == "kuwahara_radius" ||
+				property.name == "kuwahara_sharpness")) {
 		property.usage = PROPERTY_USAGE_NOEDITOR;
 	} else if (!volume_enabled &&
 			   (property.name == "volume_extents" ||
@@ -503,11 +521,16 @@ void RTGI::_prune_stale_viewports() {
 						if (it->second.gbuf_fbo) glDeleteFramebuffers(1, &it->second.gbuf_fbo);
 						if (it->second.gbuf_depth) glDeleteTextures(1, &it->second.gbuf_depth);
 						if (it->second.low_normal_mask) glDeleteTextures(1, &it->second.low_normal_mask);
+						if (it->second.prev_low_normal_mask) glDeleteTextures(1, &it->second.prev_low_normal_mask);
 						if (it->second.low_depth) glDeleteTextures(1, &it->second.low_depth);
 						if (it->second.gi_work_a) glDeleteTextures(1, &it->second.gi_work_a);
 						if (it->second.gi_work_b) glDeleteTextures(1, &it->second.gi_work_b);
 						if (it->second.gi_history_tex[0]) glDeleteTextures(1, &it->second.gi_history_tex[0]);
 						if (it->second.gi_history_tex[1]) glDeleteTextures(1, &it->second.gi_history_tex[1]);
+						if (it->second.gi_moments_tex[0]) glDeleteTextures(1, &it->second.gi_moments_tex[0]);
+						if (it->second.gi_moments_tex[1]) glDeleteTextures(1, &it->second.gi_moments_tex[1]);
+						if (it->second.gi_var_a) glDeleteTextures(1, &it->second.gi_var_a);
+						if (it->second.gi_var_b) glDeleteTextures(1, &it->second.gi_var_b);
 					}
 				}
 				it = viewport_states.erase(it);
@@ -1221,9 +1244,15 @@ bool RTGI::_init_gl_resources() {
 			return false;
 		}
 		case 8: {
+			kuwahara_program = GL43EffectHelpers::link_compute_program(RTGIShaders::KUWAHARA_COMPUTE_GLSL, "RTGI", "KuwaharaDenoise");
+			if (!kuwahara_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
+			gl_init_step = 9;
+			return false;
+		}
+		case 9: {
 			composite_program = GL43EffectHelpers::link_vf_program(GL43EffectHelpers::get_fullscreen_vert_glsl(), RTGIShaders::COMPOSITE_FRAG_GLSL, "RTGI", "Composite");
 			if (!composite_program) { gl_failed = true; GL43EffectHelpers::release_rt_shader_init_owner(this); return false; }
-			gl_init_step = 9;
+			gl_init_step = 10;
 			gl_ready = true;
 			GL43EffectHelpers::release_rt_shader_init_owner(this);
 			return true;
@@ -1256,11 +1285,16 @@ void RTGI::_cleanup_gl_resources() {
 		if (st.gbuf_fbo) { glDeleteFramebuffers(1, &st.gbuf_fbo); st.gbuf_fbo = 0; }
 		if (st.gbuf_depth) { glDeleteTextures(1, &st.gbuf_depth); st.gbuf_depth = 0; }
 		if (st.low_normal_mask) { glDeleteTextures(1, &st.low_normal_mask); st.low_normal_mask = 0; }
+		if (st.prev_low_normal_mask) { glDeleteTextures(1, &st.prev_low_normal_mask); st.prev_low_normal_mask = 0; }
 		if (st.low_depth) { glDeleteTextures(1, &st.low_depth); st.low_depth = 0; }
 		if (st.gi_work_a) { glDeleteTextures(1, &st.gi_work_a); st.gi_work_a = 0; }
 		if (st.gi_work_b) { glDeleteTextures(1, &st.gi_work_b); st.gi_work_b = 0; }
 		if (st.gi_history_tex[0]) { glDeleteTextures(1, &st.gi_history_tex[0]); st.gi_history_tex[0] = 0; }
 		if (st.gi_history_tex[1]) { glDeleteTextures(1, &st.gi_history_tex[1]); st.gi_history_tex[1] = 0; }
+		if (st.gi_moments_tex[0]) { glDeleteTextures(1, &st.gi_moments_tex[0]); st.gi_moments_tex[0] = 0; }
+		if (st.gi_moments_tex[1]) { glDeleteTextures(1, &st.gi_moments_tex[1]); st.gi_moments_tex[1] = 0; }
+		if (st.gi_var_a) { glDeleteTextures(1, &st.gi_var_a); st.gi_var_a = 0; }
+		if (st.gi_var_b) { glDeleteTextures(1, &st.gi_var_b); st.gi_var_b = 0; }
 	}
 
 	if (gbuf_program) { glDeleteProgram(gbuf_program); gbuf_program = 0; }
@@ -1271,6 +1305,7 @@ void RTGI::_cleanup_gl_resources() {
 	if (rt_program) { glDeleteProgram(rt_program); rt_program = 0; }
 	if (reconstruct_program) { glDeleteProgram(reconstruct_program); reconstruct_program = 0; }
 	if (denoise_program) { glDeleteProgram(denoise_program); denoise_program = 0; }
+	if (kuwahara_program) { glDeleteProgram(kuwahara_program); kuwahara_program = 0; }
 	if (composite_program) { glDeleteProgram(composite_program); composite_program = 0; }
 
 	if (vol_hist_tex[0]) { glDeleteTextures(1, &vol_hist_tex[0]); vol_hist_tex[0] = 0; }
@@ -1315,12 +1350,14 @@ void RTGI::_ensure_gbuffer_size(ViewportRenderState &r_state, int p_w, int p_h) 
 }
 
 void RTGI::_ensure_low_gbuf_size(ViewportRenderState &r_state, int p_w, int p_h) {
-	if (r_state.low_normal_mask != 0 && r_state.low_depth != 0 && r_state.low_w == p_w && r_state.low_h == p_h) return;
+	if (r_state.low_normal_mask != 0 && r_state.prev_low_normal_mask != 0 && r_state.low_depth != 0 && r_state.low_w == p_w && r_state.low_h == p_h) return;
 	r_state.low_w = p_w;
 	r_state.low_h = p_h;
+	r_state.history_valid = false;
 
 	glActiveTexture(GL_TEXTURE0);
 	GL43EffectHelpers::ensure_rgba16f_texture(r_state.low_normal_mask, p_w, p_h, GL_NEAREST);
+	GL43EffectHelpers::ensure_rgba16f_texture(r_state.prev_low_normal_mask, p_w, p_h, GL_NEAREST);
 	if (r_state.low_depth == 0) {
 		glGenTextures(1, &r_state.low_depth);
 	}
@@ -1366,12 +1403,28 @@ void RTGI::_ensure_work_textures(ViewportRenderState &r_state, int p_w, int p_h,
 		r_state.history_valid = false;
 	}
 
+	auto alloc_tex = [&](uint32_t &tex, GLint internal_fmt, GLenum fmt, GLenum type, GLint filter) {
+		if (tex == 0) glGenTextures(1, &tex);
+		glBindTexture(GL_TEXTURE_2D, tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, internal_fmt, p_w, p_h, 0, fmt, type, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	};
+
 	glActiveTexture(GL_TEXTURE0);
 	if (size_changed || r_state.gi_work_a == 0) GL43EffectHelpers::ensure_rgba16f_texture(r_state.gi_work_a, p_w, p_h, GL_LINEAR);
 	if (size_changed || r_state.gi_work_b == 0) GL43EffectHelpers::ensure_rgba16f_texture(r_state.gi_work_b, p_w, p_h, GL_LINEAR);
+	if (size_changed || r_state.gi_var_a == 0) alloc_tex(r_state.gi_var_a, GL_R32F, GL_RED, GL_FLOAT, GL_NEAREST);
+	if (size_changed || r_state.gi_var_b == 0) alloc_tex(r_state.gi_var_b, GL_R32F, GL_RED, GL_FLOAT, GL_NEAREST);
 	if (p_need_history && (size_changed || r_state.gi_history_tex[0] == 0 || r_state.gi_history_tex[1] == 0)) {
 		GL43EffectHelpers::ensure_rgba16f_texture(r_state.gi_history_tex[0], p_w, p_h, GL_LINEAR);
 		GL43EffectHelpers::ensure_rgba16f_texture(r_state.gi_history_tex[1], p_w, p_h, GL_LINEAR);
+	}
+	if (p_need_history && (size_changed || r_state.gi_moments_tex[0] == 0 || r_state.gi_moments_tex[1] == 0)) {
+		alloc_tex(r_state.gi_moments_tex[0], GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_NEAREST);
+		alloc_tex(r_state.gi_moments_tex[1], GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_NEAREST);
 	}
 	glBindTexture(GL_TEXTURE_2D, 0);
 }
@@ -1667,7 +1720,9 @@ void RTGI::_on_frame_pre_draw() {
 	// 3. PER-VIEWPORT G-BUFFER, PATH TRACE, RECONSTRUCT & DENOISE
 	// =========================================================
 	bool need_reconstruct = checkerboard_tracing || temporal_accumulation;
-	bool need_denoise = (spatial_denoise_passes > 0);
+	bool need_spatial = (spatial_denoise_passes > 0);
+	bool need_kuwahara = kuwahara_denoise;
+	bool need_denoise = need_spatial || need_kuwahara;
 	bool need_post = need_reconstruct || need_denoise;
 
 	const std::vector<GL43Raytracer::InstanceEntry> &insts = raytracer.get_instances();
@@ -1868,17 +1923,36 @@ void RTGI::_on_frame_pre_draw() {
 		gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
 
 		// 3C. Checkerboard / Temporal Reconstruction + Spatial Denoise
+		bool swapped_norm_hist = false;
 		if (need_post) {
 			GLuint cur_tex = vst.gi_work_a;
+			GLuint cur_var = vst.gi_var_a;
+			bool has_var = false;
 
 			if (need_reconstruct) {
 				int next_hist = 1 - vst.history_idx;
 				GLuint out_hist = temporal_accumulation ? vst.gi_history_tex[next_hist] : vst.gi_work_b;
 				GLuint in_hist = (temporal_accumulation && vst.history_valid) ? vst.gi_history_tex[vst.history_idx] : cur_tex;
+				GLuint out_mom = temporal_accumulation ? vst.gi_moments_tex[next_hist] : 0;
+				GLuint in_mom = (temporal_accumulation && vst.history_valid) ? vst.gi_moments_tex[vst.history_idx] : vst.gi_moments_tex[0];
 
 				glUseProgram(reconstruct_program);
 				gl43_ctx->bind_image_texture(0, out_hist, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
-				gl43_ctx->bind_image_texture(1, need_denoise ? vst.gi_work_b : godot_gi_tex->tex_id, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+				if (temporal_accumulation) {
+					gl43_ctx->bind_image_texture(1, out_mom, 0, false, 0, GL_WRITE_ONLY, GL_RGBA32F);
+				} else {
+					gl43_ctx->bind_image_texture(1, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+				}
+				if (need_spatial) {
+					gl43_ctx->bind_image_texture(2, vst.gi_var_a, 0, false, 0, GL_WRITE_ONLY, GL_R32F);
+				} else {
+					gl43_ctx->bind_image_texture(2, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+				}
+				if (!need_denoise) {
+					gl43_ctx->bind_image_texture(3, godot_gi_tex->tex_id, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+				} else {
+					gl43_ctx->bind_image_texture(3, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+				}
 
 				glActiveTexture(GL_TEXTURE0);
 				glBindTexture(GL_TEXTURE_2D, cur_tex);
@@ -1889,12 +1963,20 @@ void RTGI::_on_frame_pre_draw() {
 				glUniform1i(glGetUniformLocation(reconstruct_program, "uHistoryTex"), 1);
 
 				glActiveTexture(GL_TEXTURE2);
-				glBindTexture(GL_TEXTURE_2D, vst.low_normal_mask);
-				glUniform1i(glGetUniformLocation(reconstruct_program, "uGNormalMask"), 2);
+				glBindTexture(GL_TEXTURE_2D, temporal_accumulation ? in_mom : cur_tex);
+				glUniform1i(glGetUniformLocation(reconstruct_program, "uPrevMomentsTex"), 2);
 
 				glActiveTexture(GL_TEXTURE3);
+				glBindTexture(GL_TEXTURE_2D, vst.low_normal_mask);
+				glUniform1i(glGetUniformLocation(reconstruct_program, "uGNormalMask"), 3);
+
+				glActiveTexture(GL_TEXTURE4);
+				glBindTexture(GL_TEXTURE_2D, vst.prev_low_normal_mask);
+				glUniform1i(glGetUniformLocation(reconstruct_program, "uPrevGNormalMask"), 4);
+
+				glActiveTexture(GL_TEXTURE5);
 				glBindTexture(GL_TEXTURE_2D, vst.low_depth);
-				glUniform1i(glGetUniformLocation(reconstruct_program, "uGDepth"), 3);
+				glUniform1i(glGetUniformLocation(reconstruct_program, "uGDepth"), 5);
 
 				glUniformMatrix4fv(glGetUniformLocation(reconstruct_program, "uInvViewProj"), 1, GL_FALSE, vsnap.inv_view_proj);
 				glUniformMatrix4fv(glGetUniformLocation(reconstruct_program, "uPrevViewProj"), 1, GL_FALSE, vst.prev_view_proj);
@@ -1904,6 +1986,8 @@ void RTGI::_on_frame_pre_draw() {
 				glUniform1i(glGetUniformLocation(reconstruct_program, "uTemporalAccum"), temporal_accumulation ? 1 : 0);
 				glUniform1i(glGetUniformLocation(reconstruct_program, "uHistoryValid"), vst.history_valid ? 1 : 0);
 				glUniform1f(glGetUniformLocation(reconstruct_program, "uTemporalBlend"), temporal_blend);
+				glUniform1i(glGetUniformLocation(reconstruct_program, "uWriteMoments"), temporal_accumulation ? 1 : 0);
+				glUniform1i(glGetUniformLocation(reconstruct_program, "uWriteVar"), need_spatial ? 1 : 0);
 				glUniform1i(glGetUniformLocation(reconstruct_program, "uWriteFinal"), need_denoise ? 0 : 1);
 
 				gl43_ctx->dispatch_compute(gx, gy, 1);
@@ -1914,37 +1998,85 @@ void RTGI::_on_frame_pre_draw() {
 					vst.history_valid = true;
 					std::memcpy(vst.prev_view_proj, vsnap.view_proj_mat, sizeof(vst.prev_view_proj));
 					std::memcpy(vst.prev_cam_pos, vsnap.cam_pos, sizeof(vst.prev_cam_pos));
+					swapped_norm_hist = true;
 				}
 				cur_tex = out_hist;
+				has_var = true;
 			}
 
-			if (need_denoise) {
+			if (need_spatial) {
 				glUseProgram(denoise_program);
-				glActiveTexture(GL_TEXTURE1);
-				glBindTexture(GL_TEXTURE_2D, vst.low_normal_mask);
-				glUniform1i(glGetUniformLocation(denoise_program, "uGNormalMask"), 1);
-
 				glActiveTexture(GL_TEXTURE2);
+				glBindTexture(GL_TEXTURE_2D, vst.low_normal_mask);
+				glUniform1i(glGetUniformLocation(denoise_program, "uGNormalMask"), 2);
+
+				glActiveTexture(GL_TEXTURE3);
 				glBindTexture(GL_TEXTURE_2D, vst.low_depth);
-				glUniform1i(glGetUniformLocation(denoise_program, "uGDepth"), 2);
+				glUniform1i(glGetUniformLocation(denoise_program, "uGDepth"), 3);
 
 				glUniformMatrix4fv(glGetUniformLocation(denoise_program, "uInvViewProj"), 1, GL_FALSE, vsnap.inv_view_proj);
 				glUniform3f(glGetUniformLocation(denoise_program, "uCamPos"), vsnap.cam_pos[0], vsnap.cam_pos[1], vsnap.cam_pos[2]);
 
 				for (int p = 0; p < spatial_denoise_passes; p++) {
-					bool is_last = (p + 1 == spatial_denoise_passes);
+					bool is_last = (p + 1 == spatial_denoise_passes) && !need_kuwahara;
 					GLuint dst_tex = is_last ? godot_gi_tex->tex_id : ((cur_tex == vst.gi_work_a) ? vst.gi_work_b : vst.gi_work_a);
+					GLuint dst_var = (cur_var == vst.gi_var_a) ? vst.gi_var_b : vst.gi_var_a;
+
 					gl43_ctx->bind_image_texture(0, dst_tex, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+					if (!is_last) {
+						gl43_ctx->bind_image_texture(1, dst_var, 0, false, 0, GL_WRITE_ONLY, GL_R32F);
+					} else {
+						gl43_ctx->bind_image_texture(1, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+					}
 
 					glActiveTexture(GL_TEXTURE0);
 					glBindTexture(GL_TEXTURE_2D, cur_tex);
 					glUniform1i(glGetUniformLocation(denoise_program, "uSrcTex"), 0);
+
+					glActiveTexture(GL_TEXTURE1);
+					glBindTexture(GL_TEXTURE_2D, cur_var);
+					glUniform1i(glGetUniformLocation(denoise_program, "uVarTex"), 1);
+
 					glUniform1i(glGetUniformLocation(denoise_program, "uStepSize"), 1 << p);
+					glUniform1i(glGetUniformLocation(denoise_program, "uPassIdx"), p);
+					glUniform1i(glGetUniformLocation(denoise_program, "uHasVarTex"), has_var ? 1 : 0);
+					glUniform1i(glGetUniformLocation(denoise_program, "uWriteVar"), is_last ? 0 : 1);
 
 					gl43_ctx->dispatch_compute(gx, gy, 1);
 					gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+
 					cur_tex = dst_tex;
+					cur_var = dst_var;
+					has_var = true;
 				}
+			}
+
+			if (need_kuwahara) {
+				glUseProgram(kuwahara_program);
+				gl43_ctx->bind_image_texture(0, godot_gi_tex->tex_id, 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+
+				glActiveTexture(GL_TEXTURE0);
+				glBindTexture(GL_TEXTURE_2D, cur_tex);
+				glUniform1i(glGetUniformLocation(kuwahara_program, "uSrcTex"), 0);
+
+				glActiveTexture(GL_TEXTURE1);
+				glBindTexture(GL_TEXTURE_2D, vst.low_normal_mask);
+				glUniform1i(glGetUniformLocation(kuwahara_program, "uGNormalMask"), 1);
+
+				glActiveTexture(GL_TEXTURE2);
+				glBindTexture(GL_TEXTURE_2D, vst.low_depth);
+				glUniform1i(glGetUniformLocation(kuwahara_program, "uGDepth"), 2);
+
+				glUniformMatrix4fv(glGetUniformLocation(kuwahara_program, "uInvViewProj"), 1, GL_FALSE, vsnap.inv_view_proj);
+				glUniform1i(glGetUniformLocation(kuwahara_program, "uRadius"), kuwahara_radius);
+				glUniform1f(glGetUniformLocation(kuwahara_program, "uSharpness"), kuwahara_sharpness);
+
+				gl43_ctx->dispatch_compute(gx, gy, 1);
+				gl43_ctx->memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+			}
+
+			if (swapped_norm_hist) {
+				std::swap(vst.low_normal_mask, vst.prev_low_normal_mask);
 			}
 		}
 
@@ -1958,15 +2090,16 @@ void RTGI::_on_frame_pre_draw() {
 		vst.has_rendered = true;
 	}
 
-	gl43_ctx->bind_image_texture(0, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
-	gl43_ctx->bind_image_texture(1, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+	for (int i = 0; i < 4; i++) {
+		gl43_ctx->bind_image_texture((GLuint)i, 0, 0, false, 0, GL_READ_ONLY, GL_RGBA8);
+	}
 	for (int i = 0; i < 8; i++) {
 		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)i, 0);
 	}
 	glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindSampler(4, 0);
-	for (int i = 0; i < 5; i++) {
+	for (int i = 0; i < 6; i++) {
 		glActiveTexture(GL_TEXTURE0 + i);
 		glBindTexture(GL_TEXTURE_2D, 0);
 		glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
@@ -2046,6 +2179,19 @@ void RTGI::set_temporal_blend(float p_blend) {
 
 void RTGI::set_spatial_denoise_passes(int p_passes) {
 	spatial_denoise_passes = CLAMP(p_passes, 0, 5);
+}
+
+void RTGI::set_kuwahara_denoise(bool p_enable) {
+	kuwahara_denoise = p_enable;
+	_change_notify();
+}
+
+void RTGI::set_kuwahara_radius(int p_radius) {
+	kuwahara_radius = CLAMP(p_radius, 1, 6);
+}
+
+void RTGI::set_kuwahara_sharpness(float p_sharpness) {
+	kuwahara_sharpness = CLAMP(p_sharpness, 0.5f, 16.0f);
 }
 
 void RTGI::set_firefly_clamp(float p_clamp) {

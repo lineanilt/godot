@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #ifndef RTGI_H
 #define RTGI_H
 
@@ -113,6 +115,7 @@ private:
 		int gbuf_h = 0;
 
 		uint32_t low_normal_mask = 0;
+		uint32_t prev_low_normal_mask = 0;
 		uint32_t low_depth = 0;
 		int low_w = 0;
 		int low_h = 0;
@@ -120,6 +123,9 @@ private:
 		uint32_t gi_work_a = 0;
 		uint32_t gi_work_b = 0;
 		uint32_t gi_history_tex[2] = { 0, 0 };
+		uint32_t gi_moments_tex[2] = { 0, 0 };
+		uint32_t gi_var_a = 0;
+		uint32_t gi_var_b = 0;
 		int work_w = 0;
 		int work_h = 0;
 
@@ -178,6 +184,9 @@ private:
 	float temporal_blend = 0.10f;
 	bool temporal_noise = true;
 	int spatial_denoise_passes = 2;
+	bool kuwahara_denoise = false;
+	int kuwahara_radius = 3;
+	float kuwahara_sharpness = 8.0f;
 	float firefly_clamp = 6.0f;
 
 	// Tracing & Bounces
@@ -294,6 +303,7 @@ private:
 	uint32_t rt_program = 0;
 	uint32_t reconstruct_program = 0;
 	uint32_t denoise_program = 0;
+	uint32_t kuwahara_program = 0;
 	uint32_t composite_program = 0;
 
 	uint32_t vol_hist_tex[2] = { 0, 0 };
@@ -385,6 +395,15 @@ public:
 
 	void set_spatial_denoise_passes(int p_passes);
 	int get_spatial_denoise_passes() const { return spatial_denoise_passes; }
+
+	void set_kuwahara_denoise(bool p_enable);
+	bool get_kuwahara_denoise() const { return kuwahara_denoise; }
+
+	void set_kuwahara_radius(int p_radius);
+	int get_kuwahara_radius() const { return kuwahara_radius; }
+
+	void set_kuwahara_sharpness(float p_sharpness);
+	float get_kuwahara_sharpness() const { return kuwahara_sharpness; }
 
 	void set_firefly_clamp(float p_clamp);
 	float get_firefly_clamp() const { return firefly_clamp; }

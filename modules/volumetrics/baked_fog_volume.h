@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef BAKED_FOG_VOLUME_H
 #define BAKED_FOG_VOLUME_H
 

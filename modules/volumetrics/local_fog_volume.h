@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef LOCAL_FOG_VOLUME_H
 #define LOCAL_FOG_VOLUME_H
 

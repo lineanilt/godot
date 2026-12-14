@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #include "baked_rtao.h"
 #include "ao_bake_simd.h"
 

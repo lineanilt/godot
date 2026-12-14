@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #ifndef AO_BAKE_SIMD_H
 #define AO_BAKE_SIMD_H
 

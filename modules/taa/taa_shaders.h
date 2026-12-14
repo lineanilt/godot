@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef TAA_SHADERS_H
 #define TAA_SHADERS_H
 

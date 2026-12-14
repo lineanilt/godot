@@ -224,6 +224,9 @@ void GDScript::get_script_method_list(List<MethodInfo> *p_list) const {
 	const GDScript *current = this;
 	while (current) {
 		for (const Map<StringName, GDScriptFunction *>::Element *E = current->member_functions.front(); E; E = E->next()) {
+			if (String(E->key()).begins_with("_lambda_")) {
+				continue;
+			}
 			GDScriptFunction *func = E->get();
 			MethodInfo mi;
 			mi.name = E->key();
@@ -1173,6 +1176,9 @@ void GDScriptInstance::get_method_list(List<MethodInfo> *p_list) const {
 	const GDScript *sptr = script.ptr();
 	while (sptr) {
 		for (Map<StringName, GDScriptFunction *>::Element *E = sptr->member_functions.front(); E; E = E->next()) {
+			if (String(E->key()).begins_with("_lambda_")) {
+				continue;
+			}
 			GDScriptFunction *func = E->get();
 			MethodInfo mi;
 			mi.name = E->key();
@@ -1782,6 +1788,7 @@ void GDScriptLanguage::get_reserved_words(List<String> *p_words) const {
 		"extends",
 		"is",
 		"func",
+		"lambda",
 		"preload",
 		"setget",
 		"signal",

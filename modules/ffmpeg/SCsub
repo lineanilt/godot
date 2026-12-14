@@ -1,0 +1,52 @@
+#!/usr/bin/env python
+
+import os
+import subprocess
+
+Import("env")
+Import("env_modules")
+
+env_ffmpeg = env_modules.Clone()
+
+ffmpeg_libs = ["avformat", "avcodec", "avutil", "swscale", "swresample"]
+ffmpeg_dir = os.environ.get("FFMPEG_DIR") or ARGUMENTS.get("ffmpeg_dir")
+
+if ffmpeg_dir:
+    env_ffmpeg.Append(CPPPATH=[os.path.join(ffmpeg_dir, "include")])
+    env.Append(LIBPATH=[os.path.join(ffmpeg_dir, "lib")])
+    libs = list(ffmpeg_libs)
+    if os.path.exists(os.path.join(ffmpeg_dir, "include", "ass", "ass.h")):
+        libs.append("ass")
+        env_ffmpeg.Append(CPPDEFINES=["FFMPEG_ENABLE_LIBASS"])
+    env.Append(LIBS=libs)
+    if env["platform"] in ["x11", "linuxbsd"]:
+        env.Append(LINKFLAGS=["-Wl,-rpath,$$ORIGIN"])
+else:
+    pkg_names = ["lib" + lib for lib in ffmpeg_libs]
+    has_pkg_config = False
+    has_libass = False
+
+    if env.WhereIs("pkg-config"):
+        try:
+            has_pkg_config = subprocess.call(["pkg-config", "--exists"] + pkg_names) == 0
+            has_libass = subprocess.call(["pkg-config", "--exists", "libass"]) == 0
+        except OSError:
+            has_pkg_config = False
+            has_libass = False
+
+    if has_pkg_config:
+        if has_libass:
+            pkg_names.append("libass")
+            env_ffmpeg.Append(CPPDEFINES=["FFMPEG_ENABLE_LIBASS"])
+        pkg_str = " ".join(pkg_names)
+        env_ffmpeg.ParseConfig("pkg-config --cflags " + pkg_str)
+        env.ParseConfig("pkg-config --libs " + pkg_str)
+    else:
+        print(
+            "Warning: pkg-config could not find FFmpeg libraries and FFMPEG_DIR is not set. "
+            "Falling back to default library names."
+        )
+        env.Append(LIBS=ffmpeg_libs)
+
+env_ffmpeg.Append(CPPDEFINES=["__STDC_CONSTANT_MACROS"])
+env_ffmpeg.add_source_files(env.modules_sources, "*.cpp")

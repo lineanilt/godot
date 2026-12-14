@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifdef TOOLS_ENABLED
 
 #include "volumetrics_editor_plugin.h"

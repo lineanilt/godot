@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef LOCAL_RTAO_H
 #define LOCAL_RTAO_H
 

@@ -133,6 +133,15 @@
 		<member name="gi_viewing_cull_mask" type="int" setter="set_gi_viewing_cull_mask" getter="get_gi_viewing_cull_mask" default="4294967295">
 			Visual layer mask controlling which meshes receive ray-traced global illumination.
 		</member>
+		<member name="kuwahara_denoise" type="bool" setter="set_kuwahara_denoise" getter="get_kuwahara_denoise" default="false">
+			Applies a geometry-aware 8-sector generalized Kuwahara spatial filter to smooth flat regions while keeping indirect shadow and color-bleeding edges crisp.
+		</member>
+		<member name="kuwahara_radius" type="int" setter="set_kuwahara_radius" getter="get_kuwahara_radius" default="3">
+			Disk radius (in internal GI trace pixels) of the Kuwahara denoiser sectors.
+		</member>
+		<member name="kuwahara_sharpness" type="float" setter="set_kuwahara_sharpness" getter="get_kuwahara_sharpness" default="8.0">
+			Controls how aggressively high-variance sectors crossing lighting edges are rejected in favor of homogeneous sectors.
+		</member>
 		<member name="light_cull_distance" type="float" setter="set_light_cull_distance" getter="get_light_cull_distance" default="120.0">
 			Maximum distance from the camera beyond which local lights are excluded from GI bounce shading.
 		</member>

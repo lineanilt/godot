@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef GL43_RAYTRACER_H
 #define GL43_RAYTRACER_H
 

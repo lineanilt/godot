@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef GL43_VELOCITY_HANDLER_H
 #define GL43_VELOCITY_HANDLER_H
 

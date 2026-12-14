@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef RTAO_REGISTER_TYPES_H
 #define RTAO_REGISTER_TYPES_H
 

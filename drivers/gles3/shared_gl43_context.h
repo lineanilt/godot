@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef SHARED_GL43_CONTEXT_H
 #define SHARED_GL43_CONTEXT_H
 

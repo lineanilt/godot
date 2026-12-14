@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "gl43_raytracer.h"
 
 #include "core/math/math_funcs.h"

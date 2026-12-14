@@ -103,6 +103,14 @@ struct CachedData {
 	GDMonoClass *class_ExportAttribute;
 	GDMonoField *field_ExportAttribute_hint;
 	GDMonoField *field_ExportAttribute_hintString;
+	GDMonoField *field_ExportAttribute_tooltip;
+	GDMonoClass *class_ExportTooltipAttribute;
+	GDMonoField *field_ExportTooltipAttribute_tooltip;
+	GDMonoClass *class_ExportCategoryAttribute;
+	GDMonoField *field_ExportCategoryAttribute_name;
+	GDMonoClass *class_ExportGroupAttribute;
+	GDMonoField *field_ExportGroupAttribute_name;
+	GDMonoField *field_ExportGroupAttribute_prefix;
 	GDMonoClass *class_SignalAttribute;
 	GDMonoClass *class_ToolAttribute;
 	GDMonoClass *class_RemoteAttribute;

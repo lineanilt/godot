@@ -205,6 +205,7 @@ public:
 
 	struct FunctionNode : public Node {
 		bool _static;
+		bool is_lambda;
 		MultiplayerAPI::RPCMode rpc_mode;
 		bool has_yield;
 		bool has_unreachable_code;
@@ -225,6 +226,7 @@ public:
 		FunctionNode() {
 			type = TYPE_FUNCTION;
 			_static = false;
+			is_lambda = false;
 			rpc_mode = MultiplayerAPI::RPC_MODE_DISABLED;
 			has_yield = false;
 			has_unreachable_code = false;
@@ -571,6 +573,16 @@ private:
 	FunctionNode *current_function;
 	BlockNode *current_block;
 
+	int lambda_counter;
+	bool in_lambda;
+	bool lambda_allow_captures;
+	bool lambda_inline_expr;
+	bool lambda_ended_statement;
+	FunctionNode *lambda_current_fn;
+	FunctionNode *lambda_outer_fn;
+	BlockNode *lambda_outer_block;
+	Vector<Node *> *lambda_captures;
+
 	bool _get_completable_identifier(CompletionType p_type, StringName &identifier);
 	void _make_completable_call(int p_arg);
 
@@ -598,6 +610,7 @@ private:
 	bool _recover_from_completion();
 
 	bool _parse_arguments(Node *p_parent, Vector<Node *> &p_args, bool p_static, bool p_can_codecomplete = false, bool p_parsing_constant = false);
+	FunctionNode *_parse_lambda_function(ClassNode *p_class, bool p_allow_captures, Vector<Node *> *r_captures, bool p_inline_expr);
 	bool _enter_indent_block(BlockNode *p_block = nullptr);
 	bool _parse_newline();
 	Node *_parse_expression(Node *p_parent, bool p_static, bool p_allow_assign = false, bool p_parsing_constant = false);

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef GL43_BVH_HELPER_H
 #define GL43_BVH_HELPER_H
 

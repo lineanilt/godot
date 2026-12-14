@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef TAA_REGISTER_TYPES_H
 #define TAA_REGISTER_TYPES_H
 

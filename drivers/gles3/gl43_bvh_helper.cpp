@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "gl43_bvh_helper.h"
 #include "gl43_effect_helpers.h"
 

@@ -76,6 +76,13 @@ static String _find_function_name(const GDScriptParser::OperatorNode *p_call);
 #endif // DEBUG_ENABLED
 
 bool GDScriptParser::_end_statement() {
+	if (lambda_ended_statement) {
+		lambda_ended_statement = false;
+		return true;
+	}
+	if (lambda_inline_expr && parenthesis == 0 && (tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_CLOSE || tokenizer->get_token() == GDScriptTokenizer::TK_COMMA)) {
+		return true;
+	}
 	if (tokenizer->get_token() == GDScriptTokenizer::TK_SEMICOLON) {
 		tokenizer->advance();
 		return true; //handle next
@@ -153,6 +160,16 @@ bool GDScriptParser::_enter_indent_block(BlockNode *p_block) {
 }
 
 bool GDScriptParser::_parse_arguments(Node *p_parent, Vector<Node *> &p_args, bool p_static, bool p_can_codecomplete, bool p_parsing_constant) {
+	bool is_connect_call = false;
+	if (p_parent && p_parent->type == Node::TYPE_OPERATOR) {
+		OperatorNode *call_op = static_cast<OperatorNode *>(p_parent);
+		if (call_op->op == OperatorNode::OP_CALL && call_op->arguments.size() >= 2 && call_op->arguments[1]->type == Node::TYPE_IDENTIFIER) {
+			if (static_cast<IdentifierNode *>(call_op->arguments[1])->name == "connect") {
+				is_connect_call = true;
+			}
+		}
+	}
+
 	if (tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
 		tokenizer->advance();
 	} else {
@@ -160,6 +177,10 @@ bool GDScriptParser::_parse_arguments(Node *p_parent, Vector<Node *> &p_args, bo
 		int argidx = 0;
 
 		while (true) {
+			while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+				tokenizer->advance();
+			}
+
 			if (tokenizer->get_token() == GDScriptTokenizer::TK_CURSOR) {
 				_make_completable_call(argidx);
 				completion_node = p_parent;
@@ -173,12 +194,47 @@ bool GDScriptParser::_parse_arguments(Node *p_parent, Vector<Node *> &p_args, bo
 				return false;
 			}
 
-			Node *arg = _parse_expression(p_parent, p_static, false, p_parsing_constant);
-			if (!arg) {
-				return false;
-			}
+			if (argidx == 1 && is_connect_call && tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
+				if (p_static || p_parsing_constant) {
+					_set_error("Lambdas cannot be used inside static functions or constant expressions.");
+					return false;
+				}
 
-			p_args.push_back(arg);
+				Vector<Node *> captures;
+				FunctionNode *lambda_fn = _parse_lambda_function(current_class, true, &captures, true);
+				if (!lambda_fn) {
+					return false;
+				}
+				lambda_ended_statement = false;
+
+				SelfNode *self_node = alloc_node<SelfNode>();
+				self_node->line = lambda_fn->line;
+				p_args.push_back(self_node);
+
+				ConstantNode *fn_name_node = alloc_node<ConstantNode>();
+				fn_name_node->value = String(lambda_fn->name);
+				fn_name_node->datatype = _type_from_variant(fn_name_node->value);
+				fn_name_node->line = lambda_fn->line;
+				p_args.push_back(fn_name_node);
+
+				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+				}
+
+				if (captures.size() > 0 || tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
+					ArrayNode *binds_arr = alloc_node<ArrayNode>();
+					binds_arr->elements = captures;
+					binds_arr->line = lambda_fn->line;
+					p_args.push_back(binds_arr);
+				}
+			} else {
+				Node *arg = _parse_expression(p_parent, p_static, false, p_parsing_constant);
+				if (!arg) {
+					return false;
+				}
+
+				p_args.push_back(arg);
+			}
 
 			if (tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
 				tokenizer->advance();
@@ -679,6 +735,37 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 				expr = cn;
 			}
 
+		} else if (tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
+			if (p_static || p_parsing_constant) {
+				_set_error("Lambdas cannot be used inside static functions or constant expressions.");
+				return nullptr;
+			}
+
+			FunctionNode *lambda_fn = _parse_lambda_function(current_class, false, nullptr, parenthesis > 0);
+			if (!lambda_fn) {
+				return nullptr;
+			}
+
+			OperatorNode *funcref_op = alloc_node<OperatorNode>();
+			funcref_op->op = OperatorNode::OP_CALL;
+			funcref_op->line = lambda_fn->line;
+
+			BuiltInFunctionNode *bn = alloc_node<BuiltInFunctionNode>();
+			bn->function = GDScriptFunctions::FUNC_FUNCREF;
+			bn->line = lambda_fn->line;
+			funcref_op->arguments.push_back(bn);
+
+			SelfNode *self_node = alloc_node<SelfNode>();
+			self_node->line = lambda_fn->line;
+			funcref_op->arguments.push_back(self_node);
+
+			ConstantNode *fn_name_node = alloc_node<ConstantNode>();
+			fn_name_node->value = String(lambda_fn->name);
+			fn_name_node->datatype = _type_from_variant(fn_name_node->value);
+			fn_name_node->line = lambda_fn->line;
+			funcref_op->arguments.push_back(fn_name_node);
+
+			expr = funcref_op;
 		} else if (tokenizer->get_token(next_valid_offset) == GDScriptTokenizer::TK_PARENTHESIS_OPEN && tokenizer->is_token_literal()) {
 			// We check with is_token_literal, as this allows us to use match/sync/etc. as a name
 			//function or constructor
@@ -800,6 +887,49 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 					break;
 				}
 				b = b->parent_block;
+			}
+
+			if (!bfn && in_lambda && lambda_current_fn && lambda_current_fn->arguments.find(identifier) == -1) {
+				BlockNode *ob = lambda_outer_block;
+				LocalVarNode *outer_lv = nullptr;
+				while (ob) {
+					if (ob->variables.has(identifier)) {
+						outer_lv = ob->variables[identifier];
+						break;
+					}
+					ob = ob->parent_block;
+				}
+				bool in_outer_args = !outer_lv && lambda_outer_fn && lambda_outer_fn->arguments.find(identifier) != -1;
+
+				if (outer_lv || in_outer_args) {
+					if (!lambda_allow_captures || !lambda_captures) {
+						_set_error("Lambdas in this context cannot capture local variable \"" + String(identifier) + "\".", id_line);
+						return nullptr;
+					}
+
+					IdentifierNode *cap_id = alloc_node<IdentifierNode>();
+					cap_id->name = identifier;
+					cap_id->declared_block = outer_lv ? ob : nullptr;
+					cap_id->line = id_line;
+					lambda_captures->push_back(cap_id);
+
+#ifdef DEBUG_ENABLED
+					if (outer_lv) {
+						outer_lv->usages++;
+					} else if (lambda_outer_fn) {
+						int outer_arg_idx = lambda_outer_fn->arguments.find(identifier);
+						if (outer_arg_idx != -1) {
+							lambda_outer_fn->arguments_usage.write[outer_arg_idx] = lambda_outer_fn->arguments_usage[outer_arg_idx] + 1;
+						}
+					}
+#endif // DEBUG_ENABLED
+
+					lambda_current_fn->arguments.push_back(identifier);
+					lambda_current_fn->argument_types.push_back(DataType());
+#ifdef DEBUG_ENABLED
+					lambda_current_fn->arguments_usage.push_back(0);
+#endif // DEBUG_ENABLED
+				}
 			}
 
 			if (!bfn && p_parsing_constant) {
@@ -2880,6 +3010,11 @@ void GDScriptParser::_parse_block(BlockNode *p_block, bool p_static) {
 	bool is_first_line = true;
 
 	while (true) {
+		if (!is_first_line && lambda_inline_expr && parenthesis == 0 && (tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_CLOSE || tokenizer->get_token() == GDScriptTokenizer::TK_COMMA)) {
+			indent_level.pop_back();
+			p_block->end_line = tokenizer->get_token_line();
+			return;
+		}
 		if (!is_first_line && indent_level.back()->prev() && indent_level.back()->prev()->get().indent == current_level.indent) {
 			if (indent_level.back()->prev()->get().is_mixed(current_level)) {
 				_set_error("Mixed tabs and spaces in indentation.");
@@ -2888,6 +3023,9 @@ void GDScriptParser::_parse_block(BlockNode *p_block, bool p_static) {
 			// pythonic single-line expression, don't parse future lines
 			indent_level.pop_back();
 			p_block->end_line = tokenizer->get_token_line();
+			if (in_lambda && !lambda_inline_expr) {
+				lambda_ended_statement = true;
+			}
 			return;
 		}
 		is_first_line = false;
@@ -2941,6 +3079,9 @@ void GDScriptParser::_parse_block(BlockNode *p_block, bool p_static) {
 					if (!error_set) {
 						p_block->end_line = tokenizer->get_token_line();
 						pending_newline = p_block->end_line;
+						if (in_lambda) {
+							lambda_ended_statement = true;
+						}
 					}
 					return;
 				}
@@ -2952,7 +3093,8 @@ void GDScriptParser::_parse_block(BlockNode *p_block, bool p_static) {
 
 			} break;
 			case GDScriptTokenizer::TK_CF_PASS: {
-				if (tokenizer->get_token(1) != GDScriptTokenizer::TK_SEMICOLON && tokenizer->get_token(1) != GDScriptTokenizer::TK_NEWLINE && tokenizer->get_token(1) != GDScriptTokenizer::TK_EOF) {
+				bool lambda_delim = lambda_inline_expr && parenthesis == 0 && (tokenizer->get_token(1) == GDScriptTokenizer::TK_PARENTHESIS_CLOSE || tokenizer->get_token(1) == GDScriptTokenizer::TK_COMMA);
+				if (!lambda_delim && tokenizer->get_token(1) != GDScriptTokenizer::TK_SEMICOLON && tokenizer->get_token(1) != GDScriptTokenizer::TK_NEWLINE && tokenizer->get_token(1) != GDScriptTokenizer::TK_EOF) {
 					_set_error("Expected \";\" or a line break.");
 					return;
 				}
@@ -3575,6 +3717,163 @@ void GDScriptParser::_parse_block(BlockNode *p_block, bool p_static) {
 			} break;
 		}
 	}
+}
+
+GDScriptParser::FunctionNode *GDScriptParser::_parse_lambda_function(ClassNode *p_class, bool p_allow_captures, Vector<Node *> *r_captures, bool p_inline_expr) {
+	int fn_line = tokenizer->get_token_line();
+	int fn_col = tokenizer->get_token_column();
+	tokenizer->advance(); // consume 'lambda'
+
+	Vector<StringName> arguments;
+	Vector<DataType> argument_types;
+#ifdef DEBUG_ENABLED
+	Vector<int> arguments_usage;
+#endif // DEBUG_ENABLED
+
+	if (tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_OPEN) {
+		tokenizer->advance();
+
+		if (tokenizer->get_token() != GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
+			while (true) {
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+					continue;
+				}
+
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_PR_VAR) {
+					tokenizer->advance();
+				}
+
+				if (!tokenizer->is_token_literal(0, true)) {
+					_set_error("Expected an identifier for a lambda argument.");
+					return nullptr;
+				}
+
+				StringName argname = tokenizer->get_token_identifier();
+				for (int i = 0; i < arguments.size(); i++) {
+					if (arguments[i] == argname) {
+						_set_error("The argument name \"" + String(argname) + "\" is defined multiple times.");
+						return nullptr;
+					}
+				}
+				arguments.push_back(argname);
+#ifdef DEBUG_ENABLED
+				arguments_usage.push_back(0);
+#endif // DEBUG_ENABLED
+
+				tokenizer->advance();
+
+				DataType argtype;
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_COLON) {
+					if (!_parse_type(argtype)) {
+						_set_error("Expected a type for a lambda argument.");
+						return nullptr;
+					}
+				}
+				argument_types.push_back(argtype);
+
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_OP_ASSIGN) {
+					_set_error("Default argument values are not supported in lambdas.");
+					return nullptr;
+				}
+
+				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+				}
+
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
+					tokenizer->advance();
+					continue;
+				} else if (tokenizer->get_token() != GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
+					_set_error("Expected \",\" or \")\".");
+					return nullptr;
+				}
+
+				break;
+			}
+		}
+
+		tokenizer->advance(); // consume ')'
+	}
+
+	DataType return_type;
+	if (tokenizer->get_token() == GDScriptTokenizer::TK_FORWARD_ARROW) {
+		if (!_parse_type(return_type, true)) {
+			_set_error("Expected a return type for the lambda.");
+			return nullptr;
+		}
+	}
+
+	BlockNode *block = alloc_node<BlockNode>();
+	block->parent_class = p_class;
+
+	bool is_multiline = (tokenizer->get_token() == GDScriptTokenizer::TK_COLON && tokenizer->get_token(1) == GDScriptTokenizer::TK_NEWLINE);
+
+	if (!_enter_indent_block(block)) {
+		_set_error("Expected ':' and body for lambda.");
+		return nullptr;
+	}
+
+	uint32_t path_hash = self_path.empty() ? 0 : self_path.hash();
+	StringName lambda_name = vformat("_lambda_%x_%d_%d_%d", path_hash, fn_line, fn_col, lambda_counter++);
+
+	FunctionNode *function = alloc_node<FunctionNode>();
+	function->name = lambda_name;
+	function->arguments = arguments;
+	function->argument_types = argument_types;
+	function->return_type = return_type;
+	function->_static = false;
+	function->is_lambda = true;
+	function->line = fn_line;
+	function->column = fn_col;
+	function->body = block;
+#ifdef DEBUG_ENABLED
+	function->arguments_usage = arguments_usage;
+#endif // DEBUG_ENABLED
+
+	p_class->functions.push_back(function);
+
+	FunctionNode *prev_func = current_function;
+	BlockNode *prev_block = current_block;
+	int prev_paren = parenthesis;
+	bool prev_in_lambda = in_lambda;
+	bool prev_allow_captures = lambda_allow_captures;
+	bool prev_inline_expr = lambda_inline_expr;
+	FunctionNode *prev_lambda_fn = lambda_current_fn;
+	FunctionNode *prev_lambda_outer_fn = lambda_outer_fn;
+	BlockNode *prev_lambda_outer_block = lambda_outer_block;
+	Vector<Node *> *prev_lambda_captures = lambda_captures;
+
+	current_function = function;
+	current_block = block;
+	parenthesis = 0;
+	in_lambda = true;
+	lambda_allow_captures = p_allow_captures;
+	lambda_inline_expr = p_inline_expr && !is_multiline;
+	lambda_ended_statement = false;
+	lambda_current_fn = function;
+	lambda_outer_fn = prev_func;
+	lambda_outer_block = prev_block;
+	lambda_captures = r_captures;
+
+	_parse_block(block, false);
+
+	current_function = prev_func;
+	current_block = prev_block;
+	parenthesis = prev_paren;
+	in_lambda = prev_in_lambda;
+	lambda_allow_captures = prev_allow_captures;
+	lambda_inline_expr = prev_inline_expr;
+	lambda_current_fn = prev_lambda_fn;
+	lambda_outer_fn = prev_lambda_outer_fn;
+	lambda_outer_block = prev_lambda_outer_block;
+	lambda_captures = prev_lambda_captures;
+
+	if (error_set) {
+		return nullptr;
+	}
+
+	return function;
 }
 
 bool GDScriptParser::_parse_newline() {
@@ -5059,12 +5358,13 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 				if (current_export.type != Variant::NIL) {
 					member._export = current_export;
 					current_export = PropertyInfo();
+				} else if (autoexport) {
+#ifdef TOOLS_ENABLED
+					member._export.tooltip = current_export.tooltip;
+#endif
 				}
 #ifdef TOOLS_ENABLED
-				if (autoexport) {
-					member._export.tooltip = current_export.tooltip;
-					current_export.tooltip = "";
-				}
+				current_export.tooltip = "";
 #endif
 				bool onready = tokenizer->get_token(-1) == GDScriptTokenizer::TK_PR_ONREADY;
 
@@ -5302,25 +5602,49 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 
 					if (tokenizer->get_token() != GDScriptTokenizer::TK_COMMA) {
 						//just comma means using only getter
-						if (!tokenizer->is_token_literal()) {
-							_set_error("Expected an identifier for the setter function after \"setget\".");
+						if (tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
+							FunctionNode *setter_fn = _parse_lambda_function(p_class, false, nullptr, true);
+							if (!setter_fn) {
+								return;
+							}
+							if (setter_fn->arguments.empty()) {
+								setter_fn->arguments.push_back("_value");
+								setter_fn->argument_types.push_back(DataType());
+#ifdef DEBUG_ENABLED
+								setter_fn->arguments_usage.push_back(0);
+#endif // DEBUG_ENABLED
+							}
+							member.setter = setter_fn->name;
+							lambda_ended_statement = false;
+						} else {
+							if (!tokenizer->is_token_literal()) {
+								_set_error("Expected an identifier for the setter function after \"setget\".");
+							}
+
+							member.setter = tokenizer->get_token_literal();
+
+							tokenizer->advance();
 						}
-
-						member.setter = tokenizer->get_token_literal();
-
-						tokenizer->advance();
 					}
 
 					if (tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
 						//there is a getter
 						tokenizer->advance();
 
-						if (!tokenizer->is_token_literal()) {
-							_set_error("Expected an identifier for the getter function after \",\".");
-						}
+						if (tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
+							FunctionNode *getter_fn = _parse_lambda_function(p_class, false, nullptr, false);
+							if (!getter_fn) {
+								return;
+							}
+							member.getter = getter_fn->name;
+						} else {
+							if (!tokenizer->is_token_literal()) {
+								_set_error("Expected an identifier for the getter function after \",\".");
+							}
 
-						member.getter = tokenizer->get_token_literal();
-						tokenizer->advance();
+							member.getter = tokenizer->get_token_literal();
+							tokenizer->advance();
+						}
 					}
 				}
 
@@ -9039,6 +9363,16 @@ void GDScriptParser::clear() {
 	rpc_mode = MultiplayerAPI::RPC_MODE_DISABLED;
 
 	current_function = nullptr;
+
+	lambda_counter = 0;
+	in_lambda = false;
+	lambda_allow_captures = false;
+	lambda_inline_expr = false;
+	lambda_ended_statement = false;
+	lambda_current_fn = nullptr;
+	lambda_outer_fn = nullptr;
+	lambda_outer_block = nullptr;
+	lambda_captures = nullptr;
 
 	validating = false;
 	for_completion = false;

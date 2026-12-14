@@ -43,9 +43,6 @@ int VideoPlayer::sp_get_channel_count() const {
 }
 
 bool VideoPlayer::mix(AudioFrame *p_buffer, int p_frames) {
-	// Check the amount resampler can really handle.
-	// If it cannot, wait "wait_resampler_phase_limit" times.
-	// This mechanism contributes to smoother pause/unpause operation.
 	if (p_frames <= resampler.get_num_of_ready_frames() ||
 			wait_resampler_limit <= wait_resampler) {
 		wait_resampler = 0;
@@ -55,7 +52,7 @@ bool VideoPlayer::mix(AudioFrame *p_buffer, int p_frames) {
 	return false;
 }
 
-// Called from main thread (eg VideoStreamPlaybackWebm::update)
+// Called from main thread (eg VideoStreamPlaybackFFmpeg::update)
 int VideoPlayer::_audio_mix_callback(void *p_udata, const float *p_data, int p_frames) {
 	ERR_FAIL_NULL_V(p_udata, 0);
 	ERR_FAIL_NULL_V(p_data, 0);
@@ -63,6 +60,9 @@ int VideoPlayer::_audio_mix_callback(void *p_udata, const float *p_data, int p_f
 	VideoPlayer *vp = (VideoPlayer *)p_udata;
 
 	int todo = MIN(vp->resampler.get_writer_space(), p_frames);
+	if (todo <= 0) {
+		return 0;
+	}
 
 	float *wb = vp->resampler.get_write_buffer();
 	int c = vp->resampler.get_channel_count();
@@ -88,11 +88,13 @@ void VideoPlayer::_mix_audio() {
 	if (!playback.is_valid() || !playback->is_playing() || playback->is_paused()) {
 		return;
 	}
+	if (resampler.get_channel_count() <= 0) {
+		return;
+	}
 
 	AudioFrame *buffer = mix_buffer.ptrw();
 	int buffer_size = mix_buffer.size();
 
-	// Resample
 	if (!mix(buffer, buffer_size)) {
 		return;
 	}
@@ -108,7 +110,6 @@ void VideoPlayer::_mix_audio() {
 		for (int j = 0; j < buffer_size; j++) {
 			target[j] += buffer[j] * vol;
 		}
-
 	} else {
 		AudioFrame *targets[4];
 
@@ -126,6 +127,14 @@ void VideoPlayer::_mix_audio() {
 	}
 }
 
+void VideoPlayer::_stream_changed() {
+	bool was_playing = is_playing();
+	set_stream(stream);
+	if (was_playing && is_inside_tree()) {
+		play();
+	}
+}
+
 void VideoPlayer::_notification(int p_notification) {
 	switch (p_notification) {
 		case NOTIFICATION_ENTER_TREE: {
@@ -134,12 +143,10 @@ void VideoPlayer::_notification(int p_notification) {
 			if (stream.is_valid() && autoplay && !Engine::get_singleton()->is_editor_hint()) {
 				play();
 			}
-
 		} break;
 
 		case NOTIFICATION_EXIT_TREE: {
 			AudioServer::get_singleton()->remove_callback(_mix_audios, this);
-
 		} break;
 
 		case NOTIFICATION_INTERNAL_PROCESS: {
@@ -158,39 +165,34 @@ void VideoPlayer::_notification(int p_notification) {
 				return;
 			}
 
-			playback->update(delta); // playback->is_playing() returns false in the last video frame
+			playback->update(delta);
 
 			if (!playback->is_playing()) {
 				if (loop) {
 					play();
 					return;
 				}
+				set_process_internal(false);
 				emit_signal(SceneStringNames::get_singleton()->finished);
 			}
-
 		} break;
 
 		case NOTIFICATION_DRAW: {
-			if (texture.is_null()) {
-				return;
-			}
-			if (texture->get_width() == 0) {
+			if (texture.is_null() || texture->get_width() == 0) {
 				return;
 			}
 
 			Size2 s = expand ? get_size() : texture->get_size();
 			draw_texture_rect(texture, Rect2(Point2(), s), false);
-
 		} break;
-	};
-};
+	}
+}
 
 Size2 VideoPlayer::get_minimum_size() const {
 	if (!expand && !texture.is_null()) {
 		return texture->get_size();
-	} else {
-		return Size2();
 	}
+	return Size2();
 }
 
 void VideoPlayer::set_expand(bool p_expand) {
@@ -205,6 +207,10 @@ bool VideoPlayer::has_expand() const {
 
 void VideoPlayer::set_loop(bool p_loop) {
 	loop = p_loop;
+	loops = p_loop;
+	if (playback.is_valid()) {
+		playback->set_loop(p_loop);
+	}
 }
 
 bool VideoPlayer::has_loop() const {
@@ -212,86 +218,103 @@ bool VideoPlayer::has_loop() const {
 }
 
 void VideoPlayer::set_stream(const Ref<VideoStream> &p_stream) {
+	Ref<VideoStream> new_stream = p_stream;
+	bool was_playing = is_playing();
+
 	stop();
+
+	if (stream.is_valid() && stream->is_connected("changed", this, "_stream_changed")) {
+		stream->disconnect("changed", this, "_stream_changed");
+	}
 
 	AudioServer::get_singleton()->lock();
 	mix_buffer.resize(AudioServer::get_singleton()->thread_get_mix_buffer_size());
-	stream = p_stream;
+	stream = new_stream;
+
 	if (stream.is_valid()) {
 		stream->set_audio_track(audio_track);
+		stream->set_subtitle_track(subtitle_track);
 		playback = stream->instance_playback();
 	} else {
 		playback = Ref<VideoStreamPlayback>();
 	}
-	AudioServer::get_singleton()->unlock();
 
-	if (!playback.is_null()) {
-		playback->set_loop(loops);
+	if (playback.is_valid()) {
+		playback->set_loop(loop);
 		playback->set_paused(paused);
 		texture = playback->get_texture();
 
 		const int channels = playback->get_channels();
-
-		AudioServer::get_singleton()->lock();
 		if (channels > 0) {
 			resampler.setup(channels, playback->get_mix_rate(), AudioServer::get_singleton()->get_mix_rate(), buffering_ms, 0);
+			playback->set_mix_callback(_audio_mix_callback, this);
 		} else {
 			resampler.clear();
+			playback->set_mix_callback(nullptr, nullptr);
 		}
-		AudioServer::get_singleton()->unlock();
-
-		if (channels > 0) {
-			playback->set_mix_callback(_audio_mix_callback, this);
-		}
-
 	} else {
 		texture.unref();
-		AudioServer::get_singleton()->lock();
 		resampler.clear();
-		AudioServer::get_singleton()->unlock();
+	}
+	AudioServer::get_singleton()->unlock();
+
+	if (stream.is_valid()) {
+		stream->connect("changed", this, "_stream_changed");
 	}
 
 	update();
 
-	if (!expand) {
+		if (!expand) {
 		minimum_size_changed();
 	}
-};
+
+	if (was_playing && stream.is_valid() && is_inside_tree() && Engine::get_singleton()->is_editor_hint()) {
+		play();
+	}
+}
 
 Ref<VideoStream> VideoPlayer::get_stream() const {
 	return stream;
-};
+}
 
 void VideoPlayer::play() {
 	ERR_FAIL_COND(!is_inside_tree());
 	if (playback.is_null()) {
 		return;
 	}
+
+	AudioServer::get_singleton()->lock();
 	playback->stop();
+	resampler.flush();
+	wait_resampler = 0;
+	playback->set_loop(loop);
+	playback->set_paused(paused);
 	playback->play();
-	set_process_internal(true);
-	//	AudioServer::get_singleton()->stream_set_active(stream_rid,true);
-	//	AudioServer::get_singleton()->stream_set_volume_scale(stream_rid,volume);
+	AudioServer::get_singleton()->unlock();
+
+	set_process_internal(!paused);
 	last_audio_time = 0;
 
-	// We update the playback to render the first frame immediately.
+	// Render the first frame immediately.
 	playback->update(0);
-};
+	update();
+}
 
 void VideoPlayer::stop() {
-	if (!is_inside_tree()) {
-		return;
-	}
 	if (playback.is_null()) {
 		return;
 	}
 
+	AudioServer::get_singleton()->lock();
 	playback->stop();
-	//	AudioServer::get_singleton()->stream_set_active(stream_rid,false);
 	resampler.flush();
+	wait_resampler = 0;
+	AudioServer::get_singleton()->unlock();
+
 	set_process_internal(false);
 	last_audio_time = 0;
-};
+	update();
+}
 
 bool VideoPlayer::is_playing() const {
 	if (playback.is_null()) {
@@ -299,23 +322,33 @@ bool VideoPlayer::is_playing() const {
 	}
 
 	return playback->is_playing();
-};
+}
 
 void VideoPlayer::set_paused(bool p_paused) {
 	paused = p_paused;
 	if (playback.is_valid()) {
 		playback->set_paused(p_paused);
-		set_process_internal(!p_paused);
-	};
+		set_process_internal(!p_paused && playback->is_playing());
+	}
 	last_audio_time = 0;
-};
+}
 
 bool VideoPlayer::is_paused() const {
 	return paused;
 }
 
 void VideoPlayer::set_buffering_msec(int p_msec) {
-	buffering_ms = p_msec;
+	buffering_ms = MAX(10, p_msec);
+	if (playback.is_valid()) {
+		const int channels = playback->get_channels();
+		if (channels > 0) {
+			AudioServer::get_singleton()->lock();
+			resampler.flush();
+			wait_resampler = 0;
+			resampler.setup(channels, playback->get_mix_rate(), AudioServer::get_singleton()->get_mix_rate(), buffering_ms, 0);
+			AudioServer::get_singleton()->unlock();
+		}
+	}
 }
 
 int VideoPlayer::get_buffering_msec() const {
@@ -324,19 +357,51 @@ int VideoPlayer::get_buffering_msec() const {
 
 void VideoPlayer::set_audio_track(int p_track) {
 	audio_track = p_track;
+	if (stream.is_valid()) {
+		stream->set_audio_track(audio_track);
+	}
+	if (playback.is_valid()) {
+		AudioServer::get_singleton()->lock();
+		resampler.flush();
+		wait_resampler = 0;
+		playback->set_audio_track(audio_track);
+		const int channels = playback->get_channels();
+		if (channels > 0) {
+			resampler.setup(channels, playback->get_mix_rate(), AudioServer::get_singleton()->get_mix_rate(), buffering_ms, 0);
+			playback->set_mix_callback(_audio_mix_callback, this);
+		} else {
+			resampler.clear();
+			playback->set_mix_callback(nullptr, nullptr);
+		}
+		AudioServer::get_singleton()->unlock();
+	}
 }
 
 int VideoPlayer::get_audio_track() const {
 	return audio_track;
 }
 
+void VideoPlayer::set_subtitle_track(int p_track) {
+	subtitle_track = p_track;
+	if (stream.is_valid()) {
+		stream->set_subtitle_track(subtitle_track);
+	}
+	if (playback.is_valid()) {
+		playback->set_subtitle_track(subtitle_track);
+	}
+}
+
+int VideoPlayer::get_subtitle_track() const {
+	return subtitle_track;
+}
+
 void VideoPlayer::set_volume(float p_vol) {
 	volume = p_vol;
-};
+}
 
 float VideoPlayer::get_volume() const {
 	return volume;
-};
+}
 
 void VideoPlayer::set_volume_db(float p_db) {
 	if (p_db < -79) {
@@ -344,33 +409,40 @@ void VideoPlayer::set_volume_db(float p_db) {
 	} else {
 		set_volume(Math::db2linear(p_db));
 	}
-};
+}
 
 float VideoPlayer::get_volume_db() const {
 	if (volume == 0) {
 		return -80;
-	} else {
-		return Math::linear2db(volume);
 	}
-};
+	return Math::linear2db(volume);
+}
 
 String VideoPlayer::get_stream_name() const {
 	if (stream.is_null()) {
 		return "<No Stream>";
 	}
 	return stream->get_name();
-};
+}
 
 float VideoPlayer::get_stream_position() const {
 	if (playback.is_null()) {
 		return 0;
 	}
 	return playback->get_playback_position();
-};
+}
 
 void VideoPlayer::set_stream_position(float p_position) {
 	if (playback.is_valid()) {
+		AudioServer::get_singleton()->lock();
+		resampler.flush();
+		wait_resampler = 0;
 		playback->seek(p_position);
+		AudioServer::get_singleton()->unlock();
+
+		last_audio_time = 0;
+		playback->update(0);
+		update();
 	}
 }
 
@@ -384,16 +456,16 @@ Ref<Texture> VideoPlayer::get_video_texture() const {
 
 void VideoPlayer::set_autoplay(bool p_enable) {
 	autoplay = p_enable;
-};
+}
 
 bool VideoPlayer::has_autoplay() const {
 	return autoplay;
-};
+}
 
 void VideoPlayer::set_bus(const StringName &p_bus) {
-	//if audio is active, must lock this
 	AudioServer::get_singleton()->lock();
 	bus = p_bus;
+	bus_index = AudioServer::get_singleton()->thread_find_bus_index(bus);
 	AudioServer::get_singleton()->unlock();
 }
 
@@ -445,6 +517,9 @@ void VideoPlayer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_audio_track", "track"), &VideoPlayer::set_audio_track);
 	ClassDB::bind_method(D_METHOD("get_audio_track"), &VideoPlayer::get_audio_track);
 
+	ClassDB::bind_method(D_METHOD("set_subtitle_track", "track"), &VideoPlayer::set_subtitle_track);
+	ClassDB::bind_method(D_METHOD("get_subtitle_track"), &VideoPlayer::get_subtitle_track);
+
 	ClassDB::bind_method(D_METHOD("get_stream_name"), &VideoPlayer::get_stream_name);
 
 	ClassDB::bind_method(D_METHOD("set_stream_position", "position"), &VideoPlayer::set_stream_position);
@@ -463,12 +538,13 @@ void VideoPlayer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bus"), &VideoPlayer::get_bus);
 
 	ClassDB::bind_method(D_METHOD("get_video_texture"), &VideoPlayer::get_video_texture);
+	ClassDB::bind_method(D_METHOD("_stream_changed"), &VideoPlayer::_stream_changed);
 
 	ADD_SIGNAL(MethodInfo("finished"));
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "audio_track", PROPERTY_HINT_RANGE, "0,128,1"), "set_audio_track", "get_audio_track");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "subtitle_track", PROPERTY_HINT_RANGE, "-1,128,1"), "set_subtitle_track", "get_subtitle_track");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "stream", PROPERTY_HINT_RESOURCE_TYPE, "VideoStream"), "set_stream", "get_stream");
-	//ADD_PROPERTY( PropertyInfo(Variant::BOOL, "stream/loop"), "set_loop", "has_loop") ;
 	ADD_PROPERTY(PropertyInfo(Variant::REAL, "volume_db", PROPERTY_HINT_RANGE, "-80,24,0.01"), "set_volume_db", "get_volume_db");
 	ADD_PROPERTY(PropertyInfo(Variant::REAL, "volume", PROPERTY_HINT_EXP_RANGE, "0,15,0.01", 0), "set_volume", "get_volume");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "autoplay"), "set_autoplay", "has_autoplay");
@@ -490,20 +566,22 @@ VideoPlayer::VideoPlayer() {
 	loop = false;
 
 	audio_track = 0;
+	subtitle_track = 0;
 	bus_index = 0;
 
 	buffering_ms = 500;
 
-	//	internal_stream.player=this;
-	//	stream_rid=AudioServer::get_singleton()->audio_stream_create(&internal_stream);
 	last_audio_time = 0;
 
 	wait_resampler = 0;
 	wait_resampler_limit = 2;
-};
+}
 
 VideoPlayer::~VideoPlayer() {
-	//	if (stream_rid.is_valid())
-	//		AudioServer::get_singleton()->free(stream_rid);
-	resampler.clear(); //Not necessary here, but make in consistent with other "stream_player" classes
-};
+	if (stream.is_valid() && stream->is_connected("changed", this, "_stream_changed")) {
+		stream->disconnect("changed", this, "_stream_changed");
+	}
+	AudioServer::get_singleton()->lock();
+	resampler.clear();
+	AudioServer::get_singleton()->unlock();
+}

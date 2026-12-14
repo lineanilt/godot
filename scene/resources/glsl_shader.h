@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef GLSL_SHADER_H
 #define GLSL_SHADER_H
 

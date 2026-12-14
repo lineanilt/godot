@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef MOTION_BLUR_REGISTER_TYPES_H
 #define MOTION_BLUR_REGISTER_TYPES_H
 

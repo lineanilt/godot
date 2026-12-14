@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef GL43_EFFECT_HELPERS_H
 #define GL43_EFFECT_HELPERS_H
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef VOLUMETRICS_EDITOR_PLUGIN_H
 #define VOLUMETRICS_EDITOR_PLUGIN_H
 

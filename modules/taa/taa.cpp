@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "taa.h"
 #include "taa_shaders.h"
 

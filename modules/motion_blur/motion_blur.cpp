@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #include "motion_blur.h"
 #include "motion_blur_shaders.h"
 

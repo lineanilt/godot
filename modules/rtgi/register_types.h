@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #ifndef RTGI_REGISTER_TYPES_H
 #define RTGI_REGISTER_TYPES_H
 

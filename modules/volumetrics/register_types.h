@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #ifndef VOLUMETRICS_REGISTER_TYPES_H
 #define VOLUMETRICS_REGISTER_TYPES_H
 
