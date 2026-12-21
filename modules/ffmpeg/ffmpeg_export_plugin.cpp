@@ -28,9 +28,10 @@ void EditorExportFFmpeg::_export_begin(const Set<String> &p_features, bool p_deb
 
 	Vector<String> search_dirs;
 
-	// 1. Directory of the running editor binary (bin/)
+	// 1. Directory of the running editor binary (bin/lib/ and bin/)
 	String exec_dir = OS::get_singleton()->get_executable_path().get_base_dir();
 	if (!exec_dir.empty()) {
+		search_dirs.push_back(exec_dir.plus_file("lib"));
 		search_dirs.push_back(exec_dir);
 	}
 
@@ -89,14 +90,19 @@ void EditorExportFFmpeg::_export_begin(const Set<String> &p_features, bool p_deb
 				}
 
 				if (should_copy) {
+					String dst_dir = is_linux ? target_dir.plus_file("lib") : target_dir;
+					if (is_linux && !da->dir_exists(dst_dir)) {
+						da->make_dir_recursive(dst_dir);
+					}
+
 					String src_file = sdir.plus_file(fname);
-					String dst_file = target_dir.plus_file(fname);
+					String dst_file = dst_dir.plus_file(fname);
 
 					if (src_file != dst_file) {
 						Error copy_err = da->copy(src_file, dst_file);
 						if (copy_err == OK) {
 							copied_files.insert(fname);
-							print_line(vformat("[FFmpeg Export] Copied %s to %s", fname, target_dir));
+							print_line(vformat("[FFmpeg Export] Copied %s to %s", fname, dst_dir));
 						} else {
 							WARN_PRINT(vformat("[FFmpeg Export] Failed to copy %s to %s", src_file, dst_file));
 						}
