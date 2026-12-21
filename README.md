@@ -72,6 +72,7 @@ This is a **fork of Godot 3.x** that adds a bunch of new features and merges som
 - Lens flare and glow streaks. WorldEnvironment. (self)
 - C#: `[ExportCategory("Category")]`, `[ExportGroup("GroupName", "prefix_")]`, `Export(tooltip: "Tooltip!")`
 - C# Script Editor: LSP support for errors and autocomplete.
+- PythonScript.
 
 I probably missed some but still.
 
