@@ -136,6 +136,8 @@ For Windows:
 
 Please make sure your export templates are the same version as your editor.
 
+If you are on the platform you are exporting to, required libraries are automatically copied from your editor. If not, copy all the root DLLs (ffmpeg) from the original template's zip to your game's folder.
+
 ---
 To decode the normals in `SLN_TEXTURE.b`, you can use these helpers:
 ```glsl
