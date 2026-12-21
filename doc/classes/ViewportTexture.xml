@@ -38,5 +38,11 @@
 		</constant>
 		<constant name="BUFFER_SUBSURFACE" value="5" enum="BufferMode">
 		</constant>
+		<constant name="BUFFER_CUSTOM" value="6" enum="BufferMode">
+		</constant>
+		<constant name="BUFFER_MATERIAL_ID" value="7" enum="BufferMode">
+		</constant>
+		<constant name="BUFFER_SLN" value="8" enum="BufferMode">
+		</constant>
 	</constants>
 </class>

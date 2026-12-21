@@ -44,6 +44,7 @@ class GDScript;
 
 struct GDScriptDataType {
 	bool has_type;
+	bool is_nullable;
 	enum {
 		UNINITIALIZED,
 		BUILTIN,
@@ -59,6 +60,9 @@ struct GDScriptDataType {
 	bool is_type(const Variant &p_variant, bool p_allow_implicit_conversion = false) const {
 		if (!has_type) {
 			return true; // Can't type check
+		}
+		if (is_nullable && p_variant.get_type() == Variant::NIL) {
+			return true;
 		}
 
 		switch (kind) {
@@ -151,6 +155,7 @@ struct GDScriptDataType {
 
 	GDScriptDataType() :
 			has_type(false),
+			is_nullable(false),
 			kind(UNINITIALIZED),
 			builtin_type(Variant::NIL),
 			script_type(nullptr) {}
@@ -182,16 +187,21 @@ public:
 		OPCODE_CONSTRUCT_DICTIONARY,
 		OPCODE_CALL,
 		OPCODE_CALL_RETURN,
+		OPCODE_CALL_NAMED,
+		OPCODE_CALL_NAMED_RETURN,
 		OPCODE_CALL_BUILT_IN,
 		OPCODE_CALL_SELF,
 		OPCODE_CALL_SELF_BASE,
+		OPCODE_CALL_SELF_BASE_NAMED,
 		OPCODE_YIELD,
 		OPCODE_YIELD_SIGNAL,
 		OPCODE_YIELD_RESUME,
 		OPCODE_JUMP,
 		OPCODE_JUMP_IF,
 		OPCODE_JUMP_IF_NOT,
+		OPCODE_JUMP_IF_INVALID,
 		OPCODE_JUMP_TO_DEF_ARGUMENT,
+		OPCODE_NEXT_DEF_ARGUMENT,
 		OPCODE_RETURN,
 		OPCODE_ITERATE_BEGIN,
 		OPCODE_ITERATE,
@@ -262,8 +272,8 @@ private:
 	Vector<GDScriptDataType> argument_types;
 	GDScriptDataType return_type;
 
-#ifdef TOOLS_ENABLED
 	Vector<StringName> arg_names;
+#ifdef TOOLS_ENABLED
 	Vector<Variant> default_arg_values;
 #endif
 
@@ -333,12 +343,8 @@ public:
 
 	int get_argument_count() const { return _argument_count; }
 	StringName get_argument_name(int p_idx) const {
-#ifdef TOOLS_ENABLED
 		ERR_FAIL_INDEX_V(p_idx, arg_names.size(), StringName());
 		return arg_names[p_idx];
-#else
-		return StringName("arg" + itos(p_idx));
-#endif
 	}
 	Variant get_default_argument_value(int p_idx) const {
 #ifdef TOOLS_ENABLED
@@ -349,7 +355,8 @@ public:
 #endif
 	}
 
-	Variant call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Variant::CallError &r_err, CallState *p_state = nullptr);
+	Variant call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Variant::CallError &r_err, CallState *p_state = nullptr, const bool *p_provided = nullptr);
+	Variant call_named(GDScriptInstance *p_instance, const Variant **p_pos_args, int p_pos_argcount, const StringName *p_named_names, const Variant **p_named_args, int p_named_argcount, Variant::CallError &r_err, String &r_err_text);
 
 	_FORCE_INLINE_ MultiplayerAPI::RPCMode get_rpc_mode() const { return rpc_mode; }
 	GDScriptFunction();

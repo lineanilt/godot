@@ -76,9 +76,16 @@ class GDScript : public Script {
 	GDScript *_base; //fast pointer access
 	GDScript *_owner; //for subclasses
 
+	struct ExtensionEntry {
+	StringName target_type;
+	StringName method_name;
+	GDScriptFunction *function;
+	};
+
 	Set<StringName> members; //members are just indices to the instanced script.
 	Map<StringName, Variant> constants;
 	Map<StringName, GDScriptFunction *> member_functions;
+	Vector<ExtensionEntry> extension_functions;
 	Map<StringName, MemberInfo> member_indices; //members are just indices to the instanced script.
 	Map<StringName, Ref<GDScript>> subclasses;
 	Map<StringName, Vector<StringName>> _signals;
@@ -161,6 +168,8 @@ public:
 	const Map<StringName, GDScriptFunction *> &get_member_functions() const { return member_functions; }
 	const Ref<GDScriptNativeClass> &get_native() const { return native; }
 	const String &get_script_class_name() const { return name; }
+	const String &get_fully_qualified_name() const { return fully_qualified_name; }
+	bool has_extensions() const { return !extension_functions.empty(); }
 
 	virtual bool has_script_signal(const StringName &p_signal) const;
 	virtual void get_script_signal_list(List<MethodInfo> *r_signals) const;
@@ -364,8 +373,28 @@ class GDScriptLanguage : public ScriptLanguage {
 
 	Map<String, ObjectID> orphan_subclasses;
 
+	struct ExtensionMethod {
+		GDScript *script;
+		GDScriptFunction *function;
+	};
+	Map<StringName, Map<StringName, Vector<ExtensionMethod>>> extension_methods;
+	Vector<Ref<GDScript>> global_extension_scripts;
+	bool global_extensions_scanned = false;
+	bool loading_global_extensions = false;
+
 public:
 	int calls;
+
+	void ensure_global_extensions_loaded();
+	void mark_global_extensions_dirty();
+	void pin_global_extension_script(const Ref<GDScript> &p_script);
+	void unpin_global_extension_script(GDScript *p_script);
+	void register_script_extensions(GDScript *p_script);
+	void unregister_script_extensions(GDScript *p_script);
+	GDScriptFunction *find_extension(const StringName &p_target_type, const StringName &p_method);
+	void get_extensions_for_type(const StringName &p_target_type, List<Pair<StringName, GDScriptFunction *>> *r_list);
+	bool try_call_extension(Variant *p_base, const StringName &p_method, const Variant **p_args, int p_argcount, Variant *r_ret, Variant::CallError &r_err);
+	bool try_call_extension_named(Variant *p_base, const StringName &p_method, const Variant **p_pos_args, int p_pos_argcount, const StringName *p_named_names, const Variant **p_named_args, int p_named_argcount, Variant *r_ret, Variant::CallError &r_err, String &r_err_text);
 
 	bool debug_break(const String &p_error, bool p_allow_continue = true);
 	bool debug_break_parse(const String &p_file, int p_line, const String &p_error);

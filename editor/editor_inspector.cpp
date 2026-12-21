@@ -40,6 +40,8 @@
 #include "editor_scale.h"
 #include "editor_settings.h"
 #include "multi_node_edit.h"
+#include "scene/gui/button.h"
+#include "scene/gui/margin_container.h"
 #include "scene/property_utils.h"
 #include "scene/resources/packed_scene.h"
 
@@ -1371,6 +1373,37 @@ bool EditorInspector::_is_property_disabled_by_feature_profile(const StringName 
 	return false;
 }
 
+class _EditorPropertyDynamicButton : public EditorProperty {
+	Button *btn = nullptr;
+	StringName label_method;
+	String fallback_label;
+
+public:
+	void setup(Object *p_object, Button *p_btn, const StringName &p_label_method, const String &p_fallback_label) {
+		btn = p_btn;
+		label_method = p_label_method;
+		fallback_label = p_fallback_label;
+		set_object_and_property(p_object, StringName());
+		set_label("");
+		set_selectable(false);
+		set_name_split_ratio(0.0);
+	}
+
+	virtual void update_property() {
+		Object *obj = get_edited_object();
+		if (!btn || !obj || label_method == StringName() || !obj->has_method(label_method)) {
+			return;
+		}
+		Variant ret = obj->call(label_method);
+		if (ret.get_type() != Variant::NIL) {
+			String txt = ret;
+			btn->set_text(txt.empty() ? fallback_label : txt);
+		} else {
+			btn->set_text(fallback_label);
+		}
+	}
+};
+
 void EditorInspector::update_tree() {
 	//to update properly if all is refreshed
 	StringName current_selected = property_selected;
@@ -1527,7 +1560,9 @@ void EditorInspector::update_tree() {
 
 		String basename = p.name;
 		if (group != "") {
-			if (group_base != "") {
+			if (p.usage & PROPERTY_USAGE_BUTTON) {
+				basename = group + "/" + basename;
+			} else if (group_base != "") {
 				if (basename.begins_with(group_base)) {
 					basename = basename.replace_first(group_base, "");
 				} else if (group_base.begins_with(basename)) {
@@ -1538,29 +1573,39 @@ void EditorInspector::update_tree() {
 			}
 		}
 
-		if (group != "") {
+		if (group != "" && !(p.usage & PROPERTY_USAGE_BUTTON)) {
 			basename = group + "/" + basename;
 		}
 
-		String name = (basename.find("/") != -1) ? basename.right(basename.rfind("/") + 1) : basename;
-		String name_override = name;
-		String feature_tag;
-		{
-			const int dot = name.find(".");
-			if (dot != -1) {
-				name_override = name.substr(0, dot);
-				feature_tag = name.right(dot);
+		String name;
+		String name_override;
+		String path;
+
+		if (p.usage & PROPERTY_USAGE_BUTTON) {
+			name = p.name;
+			name_override = p.name;
+			path = group;
+		} else {
+			name = (basename.find("/") != -1) ? basename.right(basename.rfind("/") + 1) : basename;
+			name_override = name;
+			String feature_tag;
+			{
+				const int dot = name.find(".");
+				if (dot != -1) {
+					name_override = name.substr(0, dot);
+					feature_tag = name.right(dot);
+				}
 			}
-		}
 
-		// Don't localize script variables.
-		EditorPropertyNameProcessor::Style name_style = property_name_style;
-		if ((p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE) && name_style == EditorPropertyNameProcessor::STYLE_LOCALIZED) {
-			name_style = EditorPropertyNameProcessor::STYLE_CAPITALIZED;
-		}
-		name = EditorPropertyNameProcessor::get_singleton()->process_name(name_override, name_style) + feature_tag;
+			// Don't localize script variables.
+			EditorPropertyNameProcessor::Style name_style = property_name_style;
+			if ((p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE) && name_style == EditorPropertyNameProcessor::STYLE_LOCALIZED) {
+				name_style = EditorPropertyNameProcessor::STYLE_CAPITALIZED;
+			}
+			name = EditorPropertyNameProcessor::get_singleton()->process_name(name_override, name_style) + feature_tag;
 
-		String path = basename.left(basename.rfind("/"));
+			path = basename.left(basename.rfind("/"));
+		}
 
 		if (use_filter && !filter.empty()) {
 			const String property_path = property_prefix + (path.empty() ? "" : path + "/") + name_override;
@@ -1633,6 +1678,55 @@ void EditorInspector::update_tree() {
 				}
 				current_vbox = category_vbox;
 			}
+		}
+
+		if (p.usage & PROPERTY_USAGE_BUTTON) {
+			Vector<String> parts = p.hint_string.split("|", true);
+			String method_name = parts.size() >= 1 ? parts[0] : p.hint_string;
+			String icon_name = parts.size() >= 2 ? parts[1] : String();
+			String label_method_name = parts.size() >= 3 ? parts[2] : String();
+
+			MarginContainer *mc = memnew(MarginContainer);
+			mc->add_constant_override("margin_top", 2 * EDSCALE);
+			mc->add_constant_override("margin_bottom", 2 * EDSCALE);
+			mc->add_constant_override("margin_left", 2 * EDSCALE);
+			mc->add_constant_override("margin_right", 2 * EDSCALE);
+
+			Button *btn = memnew(Button);
+			btn->set_text(name);
+			btn->set_h_size_flags(SIZE_EXPAND_FILL);
+			if (!icon_name.empty() && has_icon(icon_name, "EditorIcons")) {
+				btn->set_icon(get_icon(icon_name, "EditorIcons"));
+			}
+			if (read_only || !object->has_method(method_name)) {
+				btn->set_disabled(true);
+				if (!read_only) {
+					btn->set_tooltip(TTR("Script must have the 'tool' keyword (or method not found) to run export_button in the editor."));
+				}
+			} else {
+				if (!p.tooltip.empty()) {
+					btn->set_tooltip(p.tooltip);
+				}
+				btn->connect("pressed", object, method_name);
+				btn->connect("pressed", this, "refresh", varray(), CONNECT_DEFERRED);
+			}
+
+			mc->add_child(btn);
+
+			if (!label_method_name.empty()) {
+				_EditorPropertyDynamicButton *ep = memnew(_EditorPropertyDynamicButton);
+				ep->setup(object, btn, label_method_name, name);
+				ep->add_child(mc);
+				current_vbox->add_child(ep);
+				ep->update_property();
+				if (!editor_property_map.has("__export_button_labels")) {
+					editor_property_map["__export_button_labels"] = List<EditorProperty *>();
+				}
+				editor_property_map["__export_button_labels"].push_back(ep);
+			} else {
+				current_vbox->add_child(mc);
+			}
+			continue;
 		}
 
 		bool checkable = false;
@@ -2072,6 +2166,12 @@ void EditorInspector::_property_changed(const String &p_path, const Variant &p_v
 
 	if (restart_request_props.has(p_path)) {
 		emit_signal("restart_requested");
+	}
+
+	if (editor_property_map.has("__export_button_labels")) {
+		for (List<EditorProperty *>::Element *E = editor_property_map["__export_button_labels"].front(); E; E = E->next()) {
+			E->get()->update_property();
+		}
 	}
 }
 

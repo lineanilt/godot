@@ -74,6 +74,7 @@ const char *GDScriptTokenizer::token_names[TK_MAX] = {
 	"'^='",
 	"'&'",
 	"'|'",
+	"'|>'",
 	"'^'",
 	"'~'",
 	//"Plus Plus",
@@ -100,6 +101,7 @@ const char *GDScriptTokenizer::token_names[TK_MAX] = {
 	"export",
 	"export_group",
 	"export_category",
+	"export_button",
 
 	"setget",
 	"const",
@@ -130,9 +132,13 @@ const char *GDScriptTokenizer::token_names[TK_MAX] = {
 	"';'",
 	"'.'",
 	"'?'",
+	"'?.'",
+	"'?\?'",
+	"'?\?='",
 	"':'",
 	"'$'",
 	"'->'",
+	"'=>'",
 	"'\\n'",
 	"PI",
 	"TAU",
@@ -206,6 +212,7 @@ static const _kws _keyword_list[] = {
 	{ GDScriptTokenizer::TK_PR_EXPORT, "export" },
 	{ GDScriptTokenizer::TK_PR_EXPORT_GROUP, "export_group" },
 	{ GDScriptTokenizer::TK_PR_EXPORT_CATEGORY, "export_category" },
+	{ GDScriptTokenizer::TK_PR_EXPORT_BUTTON, "export_button" },
 	{ GDScriptTokenizer::TK_PR_SETGET, "setget" },
 	{ GDScriptTokenizer::TK_PR_VAR, "var" },
 	{ GDScriptTokenizer::TK_PR_AS, "as" },
@@ -351,6 +358,7 @@ bool GDScriptTokenizer::is_token_literal(int p_offset, bool variable_safe) const
 		case TK_PR_EXPORT:
 		case TK_PR_EXPORT_GROUP:
 		case TK_PR_EXPORT_CATEGORY:
+		case TK_PR_EXPORT_BUTTON:
 		case TK_PR_SETGET:
 		case TK_PR_SIGNAL:
 		case TK_PR_REMOTE:
@@ -602,6 +610,31 @@ void GDScriptTokenizerText::_advance() {
 				INCPOS(1);
 				continue;
 			case '#': { // line comment skip
+				if (GETCHAR(1) == '|') {
+					INCPOS(2);
+					int depth = 1;
+					while (depth > 0) {
+						CharType c = GETCHAR(0);
+						if (c == 0) {
+							_make_error("Unterminated block comment '#|'.");
+							return;
+						}
+						if (c == '#' && GETCHAR(1) == '|') {
+							depth++;
+							INCPOS(2);
+						} else if (c == '|' && GETCHAR(1) == '#') {
+							depth--;
+							INCPOS(2);
+						} else if (c == '\n') {
+							line++;
+							code_pos++;
+							column = 1;
+						} else {
+							INCPOS(1);
+						}
+					}
+					continue;
+				}
 #ifdef DEBUG_ENABLED
 				String comment;
 #endif // DEBUG_ENABLED
@@ -755,7 +788,9 @@ void GDScriptTokenizerText::_advance() {
 				if (GETCHAR(1) == '=') {
 					_make_token(TK_OP_EQUAL);
 					INCPOS(1);
-
+				} else if (GETCHAR(1) == '>') {
+					_make_token(TK_FAT_ARROW);
+					INCPOS(1);
 				} else {
 					_make_token(TK_OP_ASSIGN);
 				}
@@ -831,9 +866,22 @@ void GDScriptTokenizerText::_advance() {
 			case ';':
 				_make_token(TK_SEMICOLON);
 				break;
-			case '?':
-				_make_token(TK_QUESTION_MARK);
-				break;
+			case '?': {
+				if (GETCHAR(1) == '.') {
+					_make_token(TK_SAFE_PERIOD);
+					INCPOS(1);
+				} else if (GETCHAR(1) == '?') {
+					if (GETCHAR(2) == '=') {
+						_make_token(TK_OP_ASSIGN_NULL_COALESCE);
+						INCPOS(2);
+					} else {
+						_make_token(TK_OP_NULL_COALESCE);
+						INCPOS(1);
+					}
+				} else {
+					_make_token(TK_QUESTION_MARK);
+				}
+			} break;
 			case ':':
 				_make_token(TK_COLON); //for methods maybe but now useless.
 				break;
@@ -869,6 +917,9 @@ void GDScriptTokenizerText::_advance() {
 					INCPOS(1);
 				} else if (GETCHAR(1) == '=') {
 					_make_token(TK_OP_ASSIGN_BIT_OR);
+					INCPOS(1);
+				} else if (GETCHAR(1) == '>') {
+					_make_token(TK_OP_PIPE);
 					INCPOS(1);
 				} else {
 					_make_token(TK_OP_BIT_OR);

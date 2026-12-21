@@ -55,6 +55,7 @@ public:
 		} kind;
 
 		bool has_type;
+		bool is_nullable;
 		bool is_constant;
 		bool is_meta_type; // Whether the value can be used as a type
 		bool infer_type;
@@ -97,6 +98,7 @@ public:
 		DataType() :
 				kind(UNRESOLVED),
 				has_type(false),
+				is_nullable(false),
 				is_constant(false),
 				is_meta_type(false),
 				infer_type(false),
@@ -204,9 +206,13 @@ public:
 	};
 
 	struct FunctionNode : public Node {
-		bool _static;
-		bool is_lambda;
-		MultiplayerAPI::RPCMode rpc_mode;
+	bool _static;
+	bool is_lambda;
+	bool is_extension;
+	StringName extension_method_name;
+	StringName extension_target_name;
+	DataType extension_target_type;
+	MultiplayerAPI::RPCMode rpc_mode;
 		bool has_yield;
 		bool has_unreachable_code;
 		StringName name;
@@ -224,10 +230,11 @@ public:
 		int get_required_argument_count() { return arguments.size() - default_values.size(); }
 
 		FunctionNode() {
-			type = TYPE_FUNCTION;
-			_static = false;
-			is_lambda = false;
-			rpc_mode = MultiplayerAPI::RPC_MODE_DISABLED;
+		type = TYPE_FUNCTION;
+		_static = false;
+		is_lambda = false;
+		is_extension = false;
+		rpc_mode = MultiplayerAPI::RPC_MODE_DISABLED;
 			has_yield = false;
 			has_unreachable_code = false;
 		}
@@ -342,6 +349,7 @@ public:
 		enum Operator {
 			//call/constructor operator
 			OP_CALL,
+			OP_SAFE_CALL,
 			OP_PARENT_CALL,
 			OP_YIELD,
 			OP_IS,
@@ -349,6 +357,7 @@ public:
 			//indexing operator
 			OP_INDEX,
 			OP_INDEX_NAMED,
+			OP_SAFE_INDEX_NAMED,
 			//unary operators
 			OP_NEG,
 			OP_POS,
@@ -364,6 +373,7 @@ public:
 			OP_GREATER_EQUAL,
 			OP_AND,
 			OP_OR,
+			OP_NULL_COALESCE,
 			OP_ADD,
 			OP_SUB,
 			OP_MUL,
@@ -383,8 +393,10 @@ public:
 			OP_ASSIGN_BIT_AND,
 			OP_ASSIGN_BIT_OR,
 			OP_ASSIGN_BIT_XOR,
+			OP_ASSIGN_NULL_COALESCE,
 			OP_BIT_AND,
 			OP_BIT_OR,
+			OP_PIPE,
 			OP_BIT_XOR,
 			//ternary operators
 			OP_TERNARY_IF,
@@ -394,6 +406,7 @@ public:
 		Operator op;
 
 		Vector<Node *> arguments;
+		Vector<StringName> named_arg_names;
 		DataType datatype;
 		virtual DataType get_datatype() const { return datatype; }
 		virtual void set_datatype(const DataType &p_datatype) { datatype = p_datatype; }
@@ -527,6 +540,8 @@ private:
 	bool validating;
 	bool for_completion;
 	int parenthesis;
+	int pipe_placeholder_depth = 0;
+	Set<StringName> narrowed_non_null;
 	bool error_set;
 	String error;
 	int error_line;
@@ -613,6 +628,9 @@ private:
 	FunctionNode *_parse_lambda_function(ClassNode *p_class, bool p_allow_captures, Vector<Node *> *r_captures, bool p_inline_expr);
 	bool _enter_indent_block(BlockNode *p_block = nullptr);
 	bool _parse_newline();
+	bool _can_clone_pipe_lhs(const Node *p_node) const;
+	Node *_clone_pipe_lhs(Node *p_node);
+	bool _replace_pipe_placeholder(Node *&r_node, Node *p_lhs, int &r_count, int p_line);
 	Node *_parse_expression(Node *p_parent, bool p_static, bool p_allow_assign = false, bool p_parsing_constant = false);
 	Node *_reduce_expression(Node *p_node, bool p_to_const = false);
 	Node *_parse_and_reduce_expression(Node *p_parent, bool p_static, bool p_reduce_const = false, bool p_allow_assign = false);
@@ -638,7 +656,9 @@ private:
 	DataType _type_from_gdtype(const GDScriptDataType &p_gdtype) const;
 	DataType _get_operation_type(const Variant::Operator p_op, const DataType &p_a, const DataType &p_b, bool &r_valid) const;
 	Variant::Operator _get_variant_operation(const OperatorNode::Operator &p_op) const;
-	bool _get_function_signature(DataType &p_base_type, const StringName &p_function, DataType &r_return_type, List<DataType> &r_arg_types, int &r_default_arg_count, bool &r_static, bool &r_vararg) const;
+	StringName _get_extension_target_key(const DataType &p_type) const;
+bool _find_extension_signature(const DataType &p_base_type, const StringName &p_function, DataType &r_return_type, List<DataType> &r_arg_types, int &r_default_arg_count, List<StringName> *r_arg_names = nullptr) const;
+bool _get_function_signature(DataType &p_base_type, const StringName &p_function, DataType &r_return_type, List<DataType> &r_arg_types, int &r_default_arg_count, bool &r_static, bool &r_vararg, List<StringName> *r_arg_names = nullptr) const;
 	bool _get_member_type(const DataType &p_base_type, const StringName &p_member, DataType &r_member_type, bool *r_is_const = nullptr) const;
 	bool _is_type_compatible(const DataType &p_container, const DataType &p_expression, bool p_allow_implicit_conversion = false) const;
 	Node *_get_default_value_for_type(const DataType &p_type, int p_line = -1);

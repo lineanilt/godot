@@ -3751,6 +3751,15 @@
 		<constant name="VIEWPORT_TEXTURE_BUFFER_SUBSURFACE" value="5" enum="ViewportTextureBuffer">
 			The subsurface scattering buffer of the [Viewport]. It's used for subsurface scattering effects. [b]GLES3 only.[/b]
 		</constant>
+		<constant name="VIEWPORT_TEXTURE_BUFFER_CUSTOM" value="6" enum="ViewportTextureBuffer">
+			The custom pass data buffer ([code]CUSTOM_PASS_DATA[/code]) of the [Viewport]. [b]GLES3 only.[/b]
+		</constant>
+		<constant name="VIEWPORT_TEXTURE_BUFFER_MATERIAL_ID" value="7" enum="ViewportTextureBuffer">
+			The material ID buffer ([code]MATERIAL_ID[/code]) of the [Viewport]. [b]GLES3 only.[/b]
+		</constant>
+		<constant name="VIEWPORT_TEXTURE_BUFFER_SLN" value="8" enum="ViewportTextureBuffer">
+			The packed shadow, light luminance, octahedral normal, and material ID buffer ([code]SLN_TEXTURE[/code]) of the [Viewport]. [b]GLES3 only.[/b]
+		</constant>
 		<constant name="VIEWPORT_CLEAR_ALWAYS" value="0" enum="ViewportClearMode">
 			The viewport is always cleared before drawing.
 		</constant>

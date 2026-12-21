@@ -60,7 +60,10 @@ public:
 		BUFFER_DIFFUSE,
 		BUFFER_SPECULAR,
 		BUFFER_NORMAL,
-		BUFFER_SUBSURFACE
+		BUFFER_SUBSURFACE,
+		BUFFER_CUSTOM,
+		BUFFER_MATERIAL_ID,
+		BUFFER_SLN
 	};
 
 private:
@@ -299,6 +302,9 @@ private:
 	RID specular_texture_rid;
 	RID normal_rough_texture_rid;
 	RID subsurface_texture_rid;
+	RID custom_texture_rid;
+	RID material_id_texture_rid;
+	RID sln_texture_rid;
 
 	uint32_t texture_flags;
 

@@ -41,6 +41,7 @@
 #endif
 
 void GDScriptLanguage::get_comment_delimiters(List<String> *p_delimiters) const {
+	p_delimiters->push_back("#| |#");
 	p_delimiters->push_back("#");
 }
 
@@ -150,10 +151,14 @@ bool GDScriptLanguage::validate(const String &p_script, int &r_line_error, int &
 		}
 
 		for (int i = 0; i < cl->static_functions.size(); i++) {
-			if (cl->static_functions[i]->is_lambda) {
-				continue;
-			}
-			funcs[cl->static_functions[i]->line] = cl->static_functions[i]->name;
+		if (cl->static_functions[i]->is_lambda) {
+		continue;
+		}
+		if (cl->static_functions[i]->is_extension) {
+		funcs[cl->static_functions[i]->line] = String(cl->static_functions[i]->extension_target_type.to_string()) + "." + String(cl->static_functions[i]->extension_method_name);
+		continue;
+		}
+		funcs[cl->static_functions[i]->line] = cl->static_functions[i]->name;
 		}
 
 		for (int i = 0; i < cl->subclasses.size(); i++) {
@@ -668,18 +673,26 @@ static bool _guess_expression_type(GDScriptCompletionContext &p_context, const G
 			found = true;
 		} break;
 		case GDScriptParser::Node::TYPE_SELF: {
-			if (p_context._class) {
-				r_type.type.has_type = true;
-				r_type.type.kind = GDScriptParser::DataType::CLASS;
-				r_type.type.class_type = const_cast<GDScriptParser::ClassNode *>(p_context._class);
-				r_type.type.is_constant = true;
-				r_type.value = p_context.base;
-				found = true;
-			}
+		if (p_context.function && p_context.function->is_extension && !p_context.function->argument_types.empty()) {
+		r_type.type = p_context.function->argument_types[0];
+		found = r_type.type.has_type;
+		} else if (p_context._class) {
+		r_type.type.has_type = true;
+		r_type.type.kind = GDScriptParser::DataType::CLASS;
+		r_type.type.class_type = const_cast<GDScriptParser::ClassNode *>(p_context._class);
+		r_type.type.is_constant = true;
+		r_type.value = p_context.base;
+		found = true;
+		}
 		} break;
 		case GDScriptParser::Node::TYPE_IDENTIFIER: {
-			const GDScriptParser::IdentifierNode *id = static_cast<const GDScriptParser::IdentifierNode *>(p_expression);
-			found = _guess_identifier_type(p_context, id->name, r_type);
+		const GDScriptParser::IdentifierNode *id = static_cast<const GDScriptParser::IdentifierNode *>(p_expression);
+		if (id->name == "__ext_self" && p_context.function && p_context.function->is_extension && !p_context.function->argument_types.empty()) {
+		r_type.type = p_context.function->argument_types[0];
+		found = r_type.type.has_type;
+		} else {
+		found = _guess_identifier_type(p_context, id->name, r_type);
+		}
 		} break;
 		case GDScriptParser::Node::TYPE_DICTIONARY: {
 			// Try to recreate the dictionary
@@ -1733,6 +1746,14 @@ static bool _guess_method_return_type_from_base(GDScriptCompletionContext &p_con
 						return true;
 					}
 				}
+				GDScriptFunction *ext_fn = GDScriptLanguage::get_singleton()->find_extension(Variant::get_type_name(base_type.builtin_type), p_method);
+				if (!ext_fn) {
+					ext_fn = GDScriptLanguage::get_singleton()->find_extension("Variant", p_method);
+				}
+				if (ext_fn) {
+					r_type = _type_from_gdtype(ext_fn->get_return_type());
+					return true;
+				}
 				return false;
 			} break;
 			default: {
@@ -1902,13 +1923,16 @@ static void _find_identifiers_in_class(const GDScriptCompletionContext &p_contex
 		}
 
 		for (int i = 0; i < p_context._class->static_functions.size(); i++) {
-			ScriptCodeCompletionOption option(p_context._class->static_functions[i]->name.operator String(), ScriptCodeCompletionOption::KIND_FUNCTION);
-			if (p_context._class->static_functions[i]->arguments.size()) {
-				option.insert_text += "(";
-			} else {
-				option.insert_text += "()";
-			}
-			r_result.insert(option.display, option);
+		if (p_context._class->static_functions[i]->is_extension) {
+		continue;
+		}
+		ScriptCodeCompletionOption option(p_context._class->static_functions[i]->name.operator String(), ScriptCodeCompletionOption::KIND_FUNCTION);
+		if (p_context._class->static_functions[i]->arguments.size()) {
+		option.insert_text += "(";
+		} else {
+		option.insert_text += "()";
+		}
+		r_result.insert(option.display, option);
 		}
 
 		if (!p_static) {
@@ -1984,7 +2008,8 @@ static void _find_identifiers_in_base(const GDScriptCompletionContext &p_context
 						}
 					}
 					for (const Map<StringName, GDScriptFunction *>::Element *E = script->get_member_functions().front(); E; E = E->next()) {
-						if (String(E->key()).begins_with("_lambda_")) {
+						String fn_key = E->key();
+						if (fn_key.begins_with("_lambda_") || fn_key.begins_with("_ext_")) {
 							continue;
 						}
 						if (!_static || E->get()->is_static()) {
@@ -1995,6 +2020,18 @@ static void _find_identifiers_in_base(const GDScriptCompletionContext &p_context
 								option.insert_text += "()";
 							}
 							r_result.insert(option.display, option);
+						}
+					}
+					if (!_static) {
+						String ext_key = !script->get_fully_qualified_name().empty() ? script->get_fully_qualified_name() : script->get_path();
+						if (!ext_key.empty()) {
+							List<Pair<StringName, GDScriptFunction *>> exts;
+							GDScriptLanguage::get_singleton()->get_extensions_for_type(ext_key, &exts);
+							for (List<Pair<StringName, GDScriptFunction *>>::Element *E = exts.front(); E; E = E->next()) {
+								ScriptCodeCompletionOption option(E->get().first.operator String(), ScriptCodeCompletionOption::KIND_FUNCTION);
+								option.insert_text += (E->get().second->get_argument_count() > 1) ? "(" : "()";
+								r_result.insert(option.display, option);
+							}
 						}
 					}
 					if (!p_only_functions) {
@@ -2081,7 +2118,7 @@ static void _find_identifiers_in_base(const GDScriptCompletionContext &p_context
 						List<PropertyInfo> pinfo;
 						ClassDB::get_property_list(type, &pinfo);
 						for (List<PropertyInfo>::Element *E = pinfo.front(); E; E = E->next()) {
-							if (E->get().usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY)) {
+							if (E->get().usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_BUTTON)) {
 								continue;
 							}
 							if (E->get().name.find("/") != -1) {
@@ -2107,6 +2144,21 @@ static void _find_identifiers_in_base(const GDScriptCompletionContext &p_context
 						} else {
 							option.insert_text += "()";
 						}
+						r_result.insert(option.display, option);
+					}
+
+					List<Pair<StringName, GDScriptFunction *>> exts;
+					StringName cur_cls = type;
+					while (cur_cls != StringName()) {
+						String cs = cur_cls;
+						StringName key = cs.begins_with("_") ? StringName(cs.substr(1)) : cur_cls;
+						GDScriptLanguage::get_singleton()->get_extensions_for_type(key, &exts);
+						cur_cls = ClassDB::get_parent_class(cur_cls);
+					}
+					GDScriptLanguage::get_singleton()->get_extensions_for_type("Variant", &exts);
+					for (List<Pair<StringName, GDScriptFunction *>>::Element *E = exts.front(); E; E = E->next()) {
+						ScriptCodeCompletionOption option(E->get().first.operator String(), ScriptCodeCompletionOption::KIND_FUNCTION);
+						option.insert_text += (E->get().second->get_argument_count() > 1) ? "(" : "()";
 						r_result.insert(option.display, option);
 					}
 				}
@@ -2141,6 +2193,19 @@ static void _find_identifiers_in_base(const GDScriptCompletionContext &p_context
 				for (List<MethodInfo>::Element *E = methods.front(); E; E = E->next()) {
 					ScriptCodeCompletionOption option(E->get().name, ScriptCodeCompletionOption::KIND_FUNCTION);
 					if (E->get().arguments.size()) {
+						option.insert_text += "(";
+					} else {
+						option.insert_text += "()";
+					}
+					r_result.insert(option.display, option);
+				}
+
+				List<Pair<StringName, GDScriptFunction *>> exts;
+				GDScriptLanguage::get_singleton()->get_extensions_for_type(Variant::get_type_name(base_type.builtin_type), &exts);
+				GDScriptLanguage::get_singleton()->get_extensions_for_type("Variant", &exts);
+				for (List<Pair<StringName, GDScriptFunction *>>::Element *E = exts.front(); E; E = E->next()) {
+					ScriptCodeCompletionOption option(E->get().first.operator String(), ScriptCodeCompletionOption::KIND_FUNCTION);
+					if (E->get().second->get_argument_count() > 1) {
 						option.insert_text += "(";
 					} else {
 						option.insert_text += "()";
@@ -2213,7 +2278,7 @@ static void _find_identifiers(const GDScriptCompletionContext &p_context, bool p
 	static const char *_keywords[] = {
 		"and", "in", "not", "or", "false", "PI", "TAU", "INF", "NAN", "self", "true", "as", "assert",
 		"breakpoint", "class", "class_name", "extends", "is", "func", "lambda", "preload", "setget", "signal", "tool", "yield",
-		"const", "enum", "export", "export_category", "export_group", "onready", "static", "var", "break", "continue", "if", "elif",
+		"const", "enum", "export", "export_button", "export_category", "export_group", "onready", "static", "var", "break", "continue", "if", "elif",
 		"else", "for", "pass", "return", "match", "while", "remote", "sync", "master", "puppet", "slave",
 		"remotesync", "mastersync", "puppetsync",
 		nullptr
@@ -2426,6 +2491,26 @@ static void _find_call_arguments(const GDScriptCompletionContext &p_context, con
 						r_arghint = _make_arguments_hint(E->get(), p_argidx);
 						return;
 					}
+				}
+
+				GDScriptFunction *ext_fn = GDScriptLanguage::get_singleton()->find_extension(Variant::get_type_name(base_type.builtin_type), p_method);
+				if (!ext_fn) {
+					ext_fn = GDScriptLanguage::get_singleton()->find_extension("Variant", p_method);
+				}
+				if (ext_fn) {
+					MethodInfo mi;
+					mi.name = p_method;
+					mi.return_val = ext_fn->get_return_type();
+					for (int i = 1; i < ext_fn->get_argument_count(); i++) {
+						PropertyInfo arginfo = ext_fn->get_argument_type(i);
+						arginfo.name = ext_fn->get_argument_name(i);
+						mi.arguments.push_back(arginfo);
+					}
+					for (int i = 0; i < ext_fn->get_default_argument_count(); i++) {
+						mi.default_arguments.push_back(ext_fn->get_default_argument_value(i));
+					}
+					r_arghint = _make_arguments_hint(mi, p_argidx);
+					return;
 				}
 
 				base_type.has_type = false;
@@ -3151,7 +3236,79 @@ void GDScriptLanguage::auto_indent_code(String &p_code, int p_from_line, int p_t
 
 #ifdef TOOLS_ENABLED
 
-static Error _lookup_symbol_from_base(const GDScriptParser::DataType &p_base, const String &p_symbol, bool p_is_function, GDScriptLanguage::LookupResult &r_result) {
+static StringName _get_lookup_extension_key(const GDScriptParser::DataType &p_type, const String &p_self_path) {
+	if (!p_type.has_type) {
+		return StringName();
+	}
+	switch (p_type.kind) {
+		case GDScriptParser::DataType::BUILTIN: {
+			if (p_type.builtin_type == Variant::NIL) {
+				return "Variant";
+			}
+			return Variant::get_type_name(p_type.builtin_type);
+		}
+		case GDScriptParser::DataType::NATIVE: {
+			String ns = p_type.native_type;
+			return ns.begins_with("_") ? StringName(ns.substr(1)) : p_type.native_type;
+		}
+		case GDScriptParser::DataType::GDSCRIPT:
+		case GDScriptParser::DataType::SCRIPT: {
+			if (p_type.script_type.is_valid()) {
+				const GDScript *gds = Object::cast_to<GDScript>(p_type.script_type.ptr());
+				if (gds && !gds->get_fully_qualified_name().empty()) {
+					return gds->get_fully_qualified_name();
+				}
+				if (!p_type.script_type->get_path().empty()) {
+					return p_type.script_type->get_path();
+				}
+				return p_type.script_type->get_name();
+			}
+		} break;
+		case GDScriptParser::DataType::CLASS: {
+			if (p_type.class_type) {
+				Vector<String> parts;
+				const GDScriptParser::ClassNode *c = p_type.class_type;
+				while (c->owner) {
+					parts.push_back(c->name);
+					c = c->owner;
+				}
+				String fqn = p_self_path;
+				for (int i = parts.size() - 1; i >= 0; i--) {
+					fqn += "::" + parts[i];
+				}
+				return fqn;
+			}
+		} break;
+		default:
+			break;
+	}
+	return StringName();
+}
+
+static const GDScriptParser::FunctionNode *_find_extension_ast_for_lookup(const GDScriptParser::ClassNode *p_class, const StringName &p_target_key, const String &p_symbol, const String &p_self_path) {
+	if (!p_class) {
+		return nullptr;
+	}
+	for (int i = 0; i < p_class->static_functions.size(); i++) {
+		const GDScriptParser::FunctionNode *fn = p_class->static_functions[i];
+		if (!fn->is_extension || String(fn->extension_method_name) != p_symbol) {
+			continue;
+		}
+		StringName fn_key = fn->extension_target_name != StringName() ? fn->extension_target_name : _get_lookup_extension_key(fn->extension_target_type, p_self_path);
+		if (fn_key == p_target_key) {
+			return fn;
+		}
+	}
+	for (int i = 0; i < p_class->subclasses.size(); i++) {
+		const GDScriptParser::FunctionNode *sub = _find_extension_ast_for_lookup(p_class->subclasses[i], p_target_key, p_symbol, p_self_path);
+		if (sub) {
+			return sub;
+		}
+	}
+	return nullptr;
+}
+
+static Error _lookup_symbol_from_base(const GDScriptParser::DataType &p_base, const String &p_symbol, bool p_is_function, GDScriptLanguage::LookupResult &r_result, const GDScriptParser::ClassNode *p_root_class = nullptr, const String &p_self_path = String()) {
 	GDScriptParser::DataType base_type = p_base;
 
 	while (base_type.has_type) {
@@ -3335,6 +3492,79 @@ static Error _lookup_symbol_from_base(const GDScriptParser::DataType &p_base, co
 		}
 	}
 
+	if (p_is_function && p_base.has_type && !p_base.is_meta_type) {
+		Vector<StringName> candidate_keys;
+		GDScriptParser::DataType cur = p_base;
+		while (cur.has_type) {
+			if (cur.kind == GDScriptParser::DataType::BUILTIN) {
+				if (cur.builtin_type != Variant::NIL) {
+					candidate_keys.push_back(Variant::get_type_name(cur.builtin_type));
+				}
+				break;
+			} else if (cur.kind == GDScriptParser::DataType::CLASS) {
+				candidate_keys.push_back(_get_lookup_extension_key(cur, p_self_path));
+				cur = cur.class_type ? cur.class_type->base_type : GDScriptParser::DataType();
+			} else if (cur.kind == GDScriptParser::DataType::GDSCRIPT || cur.kind == GDScriptParser::DataType::SCRIPT) {
+				StringName k = _get_lookup_extension_key(cur, p_self_path);
+				if (k != StringName()) {
+					candidate_keys.push_back(k);
+				}
+				Ref<Script> base_scr = cur.script_type.is_valid() ? cur.script_type->get_base_script() : Ref<Script>();
+				if (base_scr.is_valid()) {
+					cur.script_type = base_scr;
+					cur.kind = Object::cast_to<GDScript>(base_scr.ptr()) ? GDScriptParser::DataType::GDSCRIPT : GDScriptParser::DataType::SCRIPT;
+				} else if (cur.script_type.is_valid() && cur.script_type->get_instance_base_type() != StringName()) {
+					cur.kind = GDScriptParser::DataType::NATIVE;
+					cur.native_type = cur.script_type->get_instance_base_type();
+				} else {
+					break;
+				}
+			} else if (cur.kind == GDScriptParser::DataType::NATIVE) {
+				StringName native = cur.native_type;
+				if (!ClassDB::class_exists(native)) {
+					native = "_" + String(native);
+				}
+				while (native != StringName() && ClassDB::class_exists(native)) {
+					String ns = native;
+					candidate_keys.push_back(ns.begins_with("_") ? StringName(ns.substr(1)) : native);
+					native = ClassDB::get_parent_class(native);
+				}
+				break;
+			} else {
+				break;
+			}
+		}
+		candidate_keys.push_back("Variant");
+
+		for (int i = 0; i < candidate_keys.size(); i++) {
+			const StringName &key = candidate_keys[i];
+			if (key == StringName()) {
+				continue;
+			}
+			const GDScriptParser::FunctionNode *ast_fn = _find_extension_ast_for_lookup(p_root_class, key, p_symbol, p_self_path);
+			if (ast_fn) {
+				r_result.type = ScriptLanguage::LookupResult::RESULT_SCRIPT_LOCATION;
+				r_result.location = ast_fn->line;
+				return OK;
+			}
+			GDScriptFunction *ext_fn = GDScriptLanguage::get_singleton()->find_extension(key, p_symbol);
+			if (ext_fn) {
+				GDScript *ext_scr = ext_fn->get_script();
+				if (ext_scr) {
+					int line = ext_scr->get_member_line(ext_fn->get_name());
+					if (line >= 0) {
+						r_result.type = ScriptLanguage::LookupResult::RESULT_SCRIPT_LOCATION;
+						r_result.location = line;
+						if (ext_scr->get_path() != p_self_path) {
+							r_result.script = Ref<Script>(ext_scr);
+						}
+						return OK;
+					}
+				}
+			}
+		}
+	}
+
 	return ERR_CANT_RESOLVE;
 }
 
@@ -3395,6 +3625,8 @@ Error GDScriptLanguage::lookup_code(const String &p_code, const String &p_symbol
 		}
 	}
 
+	const GDScriptParser::ClassNode *root_class = (parser.get_parse_tree() && parser.get_parse_tree()->type == GDScriptParser::Node::TYPE_CLASS) ? static_cast<const GDScriptParser::ClassNode *>(parser.get_parse_tree()) : nullptr;
+
 	bool is_function = false;
 
 	switch (parser.get_completion_type()) {
@@ -3451,7 +3683,7 @@ Error GDScriptLanguage::lookup_code(const String &p_code, const String &p_symbol
 				}
 			}
 
-			if (_lookup_symbol_from_base(base_type, p_symbol, is_function, r_result) == OK) {
+			if (_lookup_symbol_from_base(base_type, p_symbol, is_function, r_result, root_class, p_path) == OK) {
 				return OK;
 			}
 
@@ -3548,7 +3780,7 @@ Error GDScriptLanguage::lookup_code(const String &p_code, const String &p_symbol
 				break;
 			}
 
-			if (_lookup_symbol_from_base(base.type, p_symbol, is_function, r_result) == OK) {
+			if (_lookup_symbol_from_base(base.type, p_symbol, is_function, r_result, root_class, p_path) == OK) {
 				return OK;
 			}
 		} break;

@@ -162,6 +162,15 @@ void ViewportTexture::set_buffer_mode(BufferMode p_buffer_mode) {
 		case BUFFER_SUBSURFACE:
 			buffer_rid = vp->subsurface_texture_rid;
 			break;
+		case BUFFER_CUSTOM:
+			buffer_rid = vp->custom_texture_rid;
+			break;
+		case BUFFER_MATERIAL_ID:
+			buffer_rid = vp->material_id_texture_rid;
+			break;
+		case BUFFER_SLN:
+			buffer_rid = vp->sln_texture_rid;
+			break;
 	}
 
 	VS::get_singleton()->texture_set_proxy(proxy, buffer_rid);
@@ -179,7 +188,7 @@ void ViewportTexture::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_viewport_path_in_scene"), &ViewportTexture::get_viewport_path_in_scene);
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "viewport_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Viewport", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_NODE_PATH_FROM_SCENE_ROOT), "set_viewport_path_in_scene", "get_viewport_path_in_scene");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "buffer_mode", PROPERTY_HINT_ENUM, "Color,Depth,Diffuse,Specular,Normal,Subsurface"), "set_buffer_mode", "get_buffer_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "buffer_mode", PROPERTY_HINT_ENUM, "Color,Depth,Diffuse,Specular,Normal,Subsurface,Custom,Material ID,SLN"), "set_buffer_mode", "get_buffer_mode");
 
 	BIND_ENUM_CONSTANT(BUFFER_COLOR);
 	BIND_ENUM_CONSTANT(BUFFER_DEPTH);
@@ -187,6 +196,9 @@ void ViewportTexture::_bind_methods() {
 	BIND_ENUM_CONSTANT(BUFFER_SPECULAR);
 	BIND_ENUM_CONSTANT(BUFFER_NORMAL);
 	BIND_ENUM_CONSTANT(BUFFER_SUBSURFACE);
+	BIND_ENUM_CONSTANT(BUFFER_CUSTOM);
+	BIND_ENUM_CONSTANT(BUFFER_MATERIAL_ID);
+	BIND_ENUM_CONSTANT(BUFFER_SLN);
 }
 
 ViewportTexture::ViewportTexture() {
@@ -3709,6 +3721,9 @@ Viewport::Viewport() {
 	specular_texture_rid = VisualServer::get_singleton()->viewport_get_texture(viewport, VS::ViewportTextureBuffer(ViewportTexture::BUFFER_SPECULAR));
 	normal_rough_texture_rid = VisualServer::get_singleton()->viewport_get_texture(viewport, VS::ViewportTextureBuffer(ViewportTexture::BUFFER_NORMAL));
 	subsurface_texture_rid = VisualServer::get_singleton()->viewport_get_texture(viewport, VS::ViewportTextureBuffer(ViewportTexture::BUFFER_SUBSURFACE));
+	custom_texture_rid = VisualServer::get_singleton()->viewport_get_texture(viewport, VS::ViewportTextureBuffer(ViewportTexture::BUFFER_CUSTOM));
+	material_id_texture_rid = VisualServer::get_singleton()->viewport_get_texture(viewport, VS::ViewportTextureBuffer(ViewportTexture::BUFFER_MATERIAL_ID));
+	sln_texture_rid = VisualServer::get_singleton()->viewport_get_texture(viewport, VS::ViewportTextureBuffer(ViewportTexture::BUFFER_SLN));
 
 	texture_flags = 0;
 

@@ -34,6 +34,7 @@
 #include "core/engine.h"
 #include "core/global_constants.h"
 #include "core/io/file_access_encrypted.h"
+#include "core/os/dir_access.h"
 #include "core/os/file_access.h"
 #include "core/os/os.h"
 #include "core/project_settings.h"
@@ -224,9 +225,10 @@ void GDScript::get_script_method_list(List<MethodInfo> *p_list) const {
 	const GDScript *current = this;
 	while (current) {
 		for (const Map<StringName, GDScriptFunction *>::Element *E = current->member_functions.front(); E; E = E->next()) {
-			if (String(E->key()).begins_with("_lambda_")) {
-				continue;
-			}
+		String fn_key = E->key();
+		if (fn_key.begins_with("_lambda_") || fn_key.begins_with("_ext_")) {
+		continue;
+		}
 			GDScriptFunction *func = E->get();
 			MethodInfo mi;
 			mi.name = E->key();
@@ -452,7 +454,7 @@ bool GDScript::_update_exports(bool *r_err, bool p_recursive_call, PlaceHolderSc
 			member_default_values_cache.clear();
 
 			for (int i = 0; i < c->variables.size(); i++) {
-				if (c->variables[i]._export.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY)) {
+				if (c->variables[i]._export.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_BUTTON)) {
 					members_cache.push_back(c->variables[i]._export);
 					continue;
 				}
@@ -641,6 +643,24 @@ Error GDScript::reload(bool p_keep_state) {
 		_set_subclass_path(E->get(), path);
 	}
 	_clear_pending_func_states();
+
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint()) {
+		source_changed_cache = true;
+		update_exports();
+
+		Vector<Object *> inst_copy;
+		GDScriptLanguage::singleton->lock.lock();
+		for (Set<Object *>::Element *E = instances.front(); E; E = E->next()) {
+			inst_copy.push_back(E->get());
+		}
+		GDScriptLanguage::singleton->lock.unlock();
+
+		for (int i = 0; i < inst_copy.size(); i++) {
+			inst_copy[i]->_change_notify();
+		}
+	}
+#endif
 
 	return OK;
 }
@@ -969,6 +989,11 @@ void GDScript::_save_orphaned_subclasses() {
 GDScript::~GDScript() {
 	_clear_pending_func_states();
 
+	if (GDScriptLanguage::get_singleton()) {
+		GDScriptLanguage::get_singleton()->unregister_script_extensions(this);
+	}
+	extension_functions.clear();
+
 	for (Map<StringName, GDScriptFunction *>::Element *E = member_functions.front(); E; E = E->next()) {
 		memdelete(E->get());
 	}
@@ -1149,19 +1174,8 @@ void GDScriptInstance::get_property_list(List<PropertyInfo> *p_properties) const
 
 		//instance a fake script for editing the values
 
-		Vector<_GDScriptMemberSort> msort;
-		for (Map<StringName, PropertyInfo>::Element *F = sptr->member_info.front(); F; F = F->next()) {
-			_GDScriptMemberSort ms;
-			ERR_CONTINUE(!sptr->member_indices.has(F->key()));
-			ms.index = sptr->member_indices[F->key()].index;
-			ms.name = F->key();
-			msort.push_back(ms);
-		}
-
-		msort.sort();
-		msort.invert();
-		for (int i = 0; i < msort.size(); i++) {
-			props.push_front(sptr->member_info[msort[i].name]);
+		for (const List<PropertyInfo>::Element *F = sptr->members_order.back(); F; F = F->prev()) {
+			props.push_front(F->get());
 		}
 
 		sptr = sptr->_base;
@@ -1176,9 +1190,10 @@ void GDScriptInstance::get_method_list(List<MethodInfo> *p_list) const {
 	const GDScript *sptr = script.ptr();
 	while (sptr) {
 		for (Map<StringName, GDScriptFunction *>::Element *E = sptr->member_functions.front(); E; E = E->next()) {
-			if (String(E->key()).begins_with("_lambda_")) {
-				continue;
-			}
+		String fn_key = E->key();
+		if (fn_key.begins_with("_lambda_") || fn_key.begins_with("_ext_")) {
+		continue;
+		}
 			GDScriptFunction *func = E->get();
 			MethodInfo mi;
 			mi.name = E->key();
@@ -1218,6 +1233,32 @@ Variant GDScriptInstance::call(const StringName &p_method, const Variant **p_arg
 			return E->get()->call(this, p_args, p_argcount, r_error);
 		}
 		sptr = sptr->_base;
+	}
+	if (p_method == "_change_notify") {
+		if (p_argcount == 0) {
+			if (owner) {
+				owner->_change_notify("");
+			}
+			r_error.error = Variant::CallError::CALL_OK;
+			return Variant();
+		} else if (p_argcount == 1) {
+			if (p_args[0]->get_type() != Variant::STRING) {
+				r_error.error = Variant::CallError::CALL_ERROR_INVALID_ARGUMENT;
+				r_error.argument = 0;
+				r_error.expected = Variant::STRING;
+				return Variant();
+			}
+			if (owner) {
+				CharString cs = p_args[0]->operator String().utf8();
+				owner->_change_notify(cs.get_data());
+			}
+			r_error.error = Variant::CallError::CALL_OK;
+			return Variant();
+		} else {
+			r_error.error = Variant::CallError::CALL_ERROR_TOO_MANY_ARGUMENTS;
+			r_error.argument = 1;
+			return Variant();
+		}
 	}
 	r_error.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
 	return Variant();
@@ -1476,6 +1517,9 @@ Error GDScriptLanguage::execute_file(const String &p_path) {
 	return OK;
 }
 void GDScriptLanguage::finish() {
+	global_extension_scripts.clear();
+	global_extensions_scanned = false;
+	loading_global_extensions = false;
 }
 
 void GDScriptLanguage::profiling_start() {
@@ -1581,6 +1625,7 @@ struct GDScriptDepSort {
 };
 
 void GDScriptLanguage::reload_all_scripts() {
+	mark_global_extensions_dirty();
 #ifdef DEBUG_ENABLED
 	print_verbose("GDScript: Reloading all scripts");
 	lock.lock();
@@ -1800,6 +1845,7 @@ void GDScriptLanguage::get_reserved_words(List<String> *p_words) const {
 		"export",
 		"export_group",
 		"export_category",
+		"export_button",
 		"onready",
 		"static",
 		"var",
@@ -2200,7 +2246,319 @@ GDScriptLanguage::~GDScriptLanguage() {
 		script->unreference();
 	}
 
+	global_extension_scripts.clear();
 	singleton = nullptr;
+}
+
+static bool _text_might_have_extension(const String &p_code) {
+	int pos = 0;
+	int len = p_code.length();
+	while (pos < len) {
+		int func_pos = p_code.find("func ", pos);
+		if (func_pos == -1) {
+			return false;
+		}
+		bool line_start = true;
+		for (int k = func_pos - 1; k >= 0; k--) {
+			CharType c = p_code[k];
+			if (c == '\n') {
+				break;
+			}
+			if (c != ' ' && c != '\t' && c != '\r') {
+				line_start = false;
+				break;
+			}
+		}
+		if (line_start) {
+			int scan = func_pos + 5;
+			while (scan < len) {
+				CharType c = p_code[scan];
+				if (c == '.') {
+					return true;
+				}
+				if (c == '(' || c == '\n' || c == ':') {
+					break;
+				}
+				scan++;
+			}
+		}
+		pos = func_pos + 5;
+	}
+	return false;
+}
+
+static void _scan_dir_for_extension_scripts(const String &p_dir_path, Vector<String> &r_paths) {
+	DirAccess *da = DirAccess::open(p_dir_path);
+	if (!da) {
+		return;
+	}
+	da->list_dir_begin();
+	String name = da->get_next();
+	while (!name.empty()) {
+		if (name.begins_with(".")) {
+			name = da->get_next();
+			continue;
+		}
+		String full = p_dir_path.plus_file(name);
+		if (da->current_is_dir()) {
+			_scan_dir_for_extension_scripts(full, r_paths);
+		} else if (name.ends_with(".gd")) {
+			FileAccessRef fa = FileAccess::open(full, FileAccess::READ);
+			if (fa) {
+				String src = fa->get_as_utf8_string();
+				if (_text_might_have_extension(src)) {
+					r_paths.push_back(full);
+				}
+			}
+		} else if (name.ends_with(".gdc") || name.ends_with(".gde")) {
+			r_paths.push_back(full);
+		}
+		name = da->get_next();
+	}
+	da->list_dir_end();
+	memdelete(da);
+}
+
+void GDScriptLanguage::mark_global_extensions_dirty() {
+	global_extensions_scanned = false;
+}
+
+void GDScriptLanguage::pin_global_extension_script(const Ref<GDScript> &p_script) {
+	if (p_script.is_null()) {
+		return;
+	}
+	for (int i = 0; i < global_extension_scripts.size(); i++) {
+		if (global_extension_scripts[i] == p_script) {
+			return;
+		}
+	}
+	global_extension_scripts.push_back(p_script);
+}
+
+void GDScriptLanguage::unpin_global_extension_script(GDScript *p_script) {
+	for (int i = global_extension_scripts.size() - 1; i >= 0; i--) {
+		if (global_extension_scripts[i].ptr() == p_script) {
+			global_extension_scripts.remove(i);
+		}
+	}
+}
+
+void GDScriptLanguage::ensure_global_extensions_loaded() {
+	if (global_extensions_scanned || loading_global_extensions) {
+		return;
+	}
+	loading_global_extensions = true;
+
+	Vector<String> candidate_paths;
+	_scan_dir_for_extension_scripts("res://", candidate_paths);
+
+	for (int i = 0; i < candidate_paths.size(); i++) {
+		const String &path = candidate_paths[i];
+		bool already_loaded = false;
+		lock.lock();
+		for (SelfList<GDScript> *E = script_list.first(); E; E = E->next()) {
+			if (E->self()->get_path() == path) {
+				already_loaded = true;
+				if (E->self()->has_extensions()) {
+					pin_global_extension_script(Ref<GDScript>(E->self()));
+				}
+				break;
+			}
+		}
+		lock.unlock();
+		if (already_loaded) {
+			continue;
+		}
+
+		RES res = ResourceLoader::load(path);
+		Ref<GDScript> gds = res;
+		if (gds.is_valid() && gds->has_extensions()) {
+			pin_global_extension_script(gds);
+		}
+	}
+
+	global_extensions_scanned = true;
+	loading_global_extensions = false;
+}
+
+void GDScriptLanguage::register_script_extensions(GDScript *p_script) {
+	if (!p_script) {
+		return;
+	}
+	lock.lock();
+	for (int i = 0; i < p_script->extension_functions.size(); i++) {
+		const GDScript::ExtensionEntry &entry = p_script->extension_functions[i];
+		ExtensionMethod em;
+		em.script = p_script;
+		em.function = entry.function;
+		Vector<ExtensionMethod> &vec = extension_methods[entry.target_type][entry.method_name];
+		bool replaced = false;
+		for (int j = 0; j < vec.size(); j++) {
+			if (vec[j].script == p_script) {
+				vec.write[j] = em;
+				replaced = true;
+				break;
+			}
+		}
+		if (!replaced) {
+			vec.push_back(em);
+		}
+	}
+	lock.unlock();
+}
+
+void GDScriptLanguage::unregister_script_extensions(GDScript *p_script) {
+	if (!p_script) {
+		return;
+	}
+	lock.lock();
+	for (Map<StringName, Map<StringName, Vector<ExtensionMethod>>>::Element *T = extension_methods.front(); T; T = T->next()) {
+		for (Map<StringName, Vector<ExtensionMethod>>::Element *M = T->get().front(); M; M = M->next()) {
+			Vector<ExtensionMethod> &vec = M->get();
+			for (int i = vec.size() - 1; i >= 0; i--) {
+				if (vec[i].script == p_script) {
+					vec.remove(i);
+				}
+			}
+		}
+	}
+	lock.unlock();
+}
+
+GDScriptFunction *GDScriptLanguage::find_extension(const StringName &p_target_type, const StringName &p_method) {
+	ensure_global_extensions_loaded();
+	lock.lock();
+	GDScriptFunction *found = nullptr;
+	Map<StringName, Map<StringName, Vector<ExtensionMethod>>>::Element *T = extension_methods.find(p_target_type);
+	if (T) {
+		Map<StringName, Vector<ExtensionMethod>>::Element *M = T->get().find(p_method);
+		if (M && !M->get().empty()) {
+			found = M->get()[M->get().size() - 1].function;
+		}
+	}
+	lock.unlock();
+	return found;
+}
+
+void GDScriptLanguage::get_extensions_for_type(const StringName &p_target_type, List<Pair<StringName, GDScriptFunction *>> *r_list) {
+	ensure_global_extensions_loaded();
+	lock.lock();
+	Map<StringName, Map<StringName, Vector<ExtensionMethod>>>::Element *T = extension_methods.find(p_target_type);
+	if (T) {
+		for (Map<StringName, Vector<ExtensionMethod>>::Element *M = T->get().front(); M; M = M->next()) {
+			if (!M->get().empty()) {
+				r_list->push_back(Pair<StringName, GDScriptFunction *>(M->key(), M->get()[M->get().size() - 1].function));
+			}
+		}
+	}
+	lock.unlock();
+}
+
+static GDScriptFunction *_resolve_runtime_extension(GDScriptLanguage *p_lang, Variant *p_base, const StringName &p_method) {
+	if (!p_base) {
+		return nullptr;
+	}
+	if (p_base->get_type() != Variant::OBJECT) {
+		StringName type_name = Variant::get_type_name(p_base->get_type());
+		GDScriptFunction *fn = p_lang->find_extension(type_name, p_method);
+		if (fn) {
+			return fn;
+		}
+		return p_lang->find_extension("Variant", p_method);
+	}
+
+	if (p_base->is_invalid_object()) {
+		return nullptr;
+	}
+	Object *obj = p_base->operator Object *();
+	if (!obj) {
+		return nullptr;
+	}
+
+	if (obj->get_script_instance()) {
+		Ref<Script> scr = obj->get_script_instance()->get_script();
+		while (scr.is_valid()) {
+			String key;
+			GDScript *gds = Object::cast_to<GDScript>(scr.ptr());
+			if (gds && !gds->get_fully_qualified_name().empty()) {
+				key = gds->get_fully_qualified_name();
+			} else if (!scr->get_path().empty()) {
+				key = scr->get_path();
+			} else {
+				key = scr->get_name();
+			}
+			if (!key.empty()) {
+				GDScriptFunction *fn = p_lang->find_extension(key, p_method);
+				if (fn) {
+					return fn;
+				}
+			}
+			scr = scr->get_base_script();
+		}
+	}
+
+	StringName native = obj->get_class_name();
+	while (native != StringName()) {
+		String ns = native;
+		StringName key = ns.begins_with("_") ? StringName(ns.substr(1)) : native;
+		GDScriptFunction *fn = p_lang->find_extension(key, p_method);
+		if (fn) {
+			return fn;
+		}
+		native = ClassDB::get_parent_class(native);
+	}
+
+	return p_lang->find_extension("Variant", p_method);
+}
+
+bool GDScriptLanguage::try_call_extension(Variant *p_base, const StringName &p_method, const Variant **p_args, int p_argcount, Variant *r_ret, Variant::CallError &r_err) {
+	GDScriptFunction *fn = _resolve_runtime_extension(this, p_base, p_method);
+	if (!fn) {
+		return false;
+	}
+
+	const Variant *stack_args[65];
+	Vector<const Variant *> heap_args;
+	const Variant **ext_args = stack_args;
+	if (p_argcount + 1 > 65) {
+		heap_args.resize(p_argcount + 1);
+		ext_args = heap_args.ptrw();
+	}
+	ext_args[0] = p_base;
+	for (int i = 0; i < p_argcount; i++) {
+		ext_args[i + 1] = p_args[i];
+	}
+
+	Variant res = fn->call(nullptr, ext_args, p_argcount + 1, r_err);
+	if (r_ret) {
+		*r_ret = res;
+	}
+	return true;
+}
+
+bool GDScriptLanguage::try_call_extension_named(Variant *p_base, const StringName &p_method, const Variant **p_pos_args, int p_pos_argcount, const StringName *p_named_names, const Variant **p_named_args, int p_named_argcount, Variant *r_ret, Variant::CallError &r_err, String &r_err_text) {
+	GDScriptFunction *fn = _resolve_runtime_extension(this, p_base, p_method);
+	if (!fn) {
+		return false;
+	}
+
+	const Variant *stack_args[65];
+	Vector<const Variant *> heap_args;
+	const Variant **ext_pos_args = stack_args;
+	if (p_pos_argcount + 1 > 65) {
+		heap_args.resize(p_pos_argcount + 1);
+		ext_pos_args = heap_args.ptrw();
+	}
+	ext_pos_args[0] = p_base;
+	for (int i = 0; i < p_pos_argcount; i++) {
+		ext_pos_args[i + 1] = p_pos_args[i];
+	}
+
+	Variant res = fn->call_named(nullptr, ext_pos_args, p_pos_argcount + 1, p_named_names, p_named_args, p_named_argcount, r_err, r_err_text);
+	if (r_ret) {
+		*r_ret = res;
+	}
+	return true;
 }
 
 void GDScriptLanguage::add_orphan_subclass(const String &p_qualified_name, const ObjectID &p_subclass) {
@@ -2312,6 +2670,15 @@ Error ResourceFormatSaverGDScript::save(const String &p_path, const RES &p_resou
 
 	if (ScriptServer::is_reload_scripts_on_save_enabled()) {
 		GDScriptLanguage::get_singleton()->reload_tool_script(p_resource, false);
+	}
+
+	if (sqscr->has_extensions()) {
+		GDScriptLanguage::get_singleton()->pin_global_extension_script(sqscr);
+	} else {
+		GDScriptLanguage::get_singleton()->unpin_global_extension_script(sqscr.ptr());
+		if (_text_might_have_extension(source)) {
+			GDScriptLanguage::get_singleton()->mark_global_extensions_dirty();
+		}
 	}
 
 	return OK;

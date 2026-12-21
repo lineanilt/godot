@@ -161,8 +161,12 @@ bool GDScriptParser::_enter_indent_block(BlockNode *p_block) {
 
 bool GDScriptParser::_parse_arguments(Node *p_parent, Vector<Node *> &p_args, bool p_static, bool p_can_codecomplete, bool p_parsing_constant) {
 	bool is_connect_call = false;
+	OperatorNode *parent_call_op = nullptr;
 	if (p_parent && p_parent->type == Node::TYPE_OPERATOR) {
 		OperatorNode *call_op = static_cast<OperatorNode *>(p_parent);
+		if (call_op->op == OperatorNode::OP_CALL || call_op->op == OperatorNode::OP_SAFE_CALL || call_op->op == OperatorNode::OP_PARENT_CALL) {
+			parent_call_op = call_op;
+		}
 		if (call_op->op == OperatorNode::OP_CALL && call_op->arguments.size() >= 2 && call_op->arguments[1]->type == Node::TYPE_IDENTIFIER) {
 			if (static_cast<IdentifierNode *>(call_op->arguments[1])->name == "connect") {
 				is_connect_call = true;
@@ -175,6 +179,7 @@ bool GDScriptParser::_parse_arguments(Node *p_parent, Vector<Node *> &p_args, bo
 	} else {
 		parenthesis++;
 		int argidx = 0;
+		bool seeing_named = false;
 
 		while (true) {
 			while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
@@ -194,46 +199,71 @@ bool GDScriptParser::_parse_arguments(Node *p_parent, Vector<Node *> &p_args, bo
 				return false;
 			}
 
-			if (argidx == 1 && is_connect_call && tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
-				if (p_static || p_parsing_constant) {
-					_set_error("Lambdas cannot be used inside static functions or constant expressions.");
+			if (parent_call_op && tokenizer->is_token_literal(0, true) && tokenizer->get_token(1) == GDScriptTokenizer::TK_OP_ASSIGN) {
+				StringName arg_name = tokenizer->get_token_literal();
+				if (parent_call_op->named_arg_names.find(arg_name) != -1) {
+					_set_error("Argument \"" + String(arg_name) + "\" specified multiple times.");
 					return false;
 				}
+				seeing_named = true;
+				tokenizer->advance(2);
 
-				Vector<Node *> captures;
-				FunctionNode *lambda_fn = _parse_lambda_function(current_class, true, &captures, true);
-				if (!lambda_fn) {
-					return false;
-				}
-				lambda_ended_statement = false;
-
-				SelfNode *self_node = alloc_node<SelfNode>();
-				self_node->line = lambda_fn->line;
-				p_args.push_back(self_node);
-
-				ConstantNode *fn_name_node = alloc_node<ConstantNode>();
-				fn_name_node->value = String(lambda_fn->name);
-				fn_name_node->datatype = _type_from_variant(fn_name_node->value);
-				fn_name_node->line = lambda_fn->line;
-				p_args.push_back(fn_name_node);
-
-				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
-					tokenizer->advance();
-				}
-
-				if (captures.size() > 0 || tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
-					ArrayNode *binds_arr = alloc_node<ArrayNode>();
-					binds_arr->elements = captures;
-					binds_arr->line = lambda_fn->line;
-					p_args.push_back(binds_arr);
-				}
-			} else {
 				Node *arg = _parse_expression(p_parent, p_static, false, p_parsing_constant);
 				if (!arg) {
 					return false;
 				}
+				lambda_ended_statement = false;
 
 				p_args.push_back(arg);
+				parent_call_op->named_arg_names.push_back(arg_name);
+			} else {
+				if (seeing_named) {
+					_set_error("Positional argument cannot follow a named argument.");
+					return false;
+				}
+
+				if (argidx == 1 && is_connect_call && tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
+					if (p_static || p_parsing_constant) {
+						_set_error("Lambdas cannot be used inside static functions or constant expressions.");
+						return false;
+					}
+
+					Vector<Node *> captures;
+					FunctionNode *lambda_fn = _parse_lambda_function(current_class, true, &captures, true);
+					if (!lambda_fn) {
+						return false;
+					}
+					lambda_ended_statement = false;
+
+					SelfNode *self_node = alloc_node<SelfNode>();
+					self_node->line = lambda_fn->line;
+					p_args.push_back(self_node);
+
+					ConstantNode *fn_name_node = alloc_node<ConstantNode>();
+					fn_name_node->value = String(lambda_fn->name);
+					fn_name_node->datatype = _type_from_variant(fn_name_node->value);
+					fn_name_node->line = lambda_fn->line;
+					p_args.push_back(fn_name_node);
+
+					while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+						tokenizer->advance();
+					}
+
+					if (captures.size() > 0 || tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
+						ArrayNode *binds_arr = alloc_node<ArrayNode>();
+						binds_arr->elements = captures;
+						binds_arr->line = lambda_fn->line;
+						p_args.push_back(binds_arr);
+					}
+				} else {
+					Node *arg = _parse_expression(p_parent, p_static, false, p_parsing_constant);
+					if (!arg) {
+						return false;
+					}
+					lambda_ended_statement = false;
+
+					p_args.push_back(arg);
+				}
 			}
 
 			if (tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
@@ -303,6 +333,138 @@ bool GDScriptParser::_get_completable_identifier(CompletionType p_type, StringNa
 	return false;
 }
 
+bool GDScriptParser::_can_clone_pipe_lhs(const Node *p_node) const {
+	if (!p_node) {
+		return false;
+	}
+	switch (p_node->type) {
+		case Node::TYPE_CONSTANT:
+		case Node::TYPE_IDENTIFIER:
+		case Node::TYPE_SELF:
+		case Node::TYPE_TYPE:
+		case Node::TYPE_BUILT_IN_FUNCTION:
+			return true;
+		default:
+			return false;
+	}
+}
+
+GDScriptParser::Node *GDScriptParser::_clone_pipe_lhs(Node *p_node) {
+	switch (p_node->type) {
+		case Node::TYPE_CONSTANT: {
+			ConstantNode *src = static_cast<ConstantNode *>(p_node);
+			ConstantNode *dst = alloc_node<ConstantNode>();
+			dst->value = src->value;
+			dst->datatype = src->datatype;
+			dst->line = src->line;
+			dst->column = src->column;
+			return dst;
+		}
+		case Node::TYPE_IDENTIFIER: {
+			IdentifierNode *src = static_cast<IdentifierNode *>(p_node);
+			IdentifierNode *dst = alloc_node<IdentifierNode>();
+			dst->name = src->name;
+			dst->declared_block = src->declared_block;
+			dst->datatype = src->datatype;
+			dst->line = src->line;
+			dst->column = src->column;
+			return dst;
+		}
+		case Node::TYPE_SELF: {
+			SelfNode *dst = alloc_node<SelfNode>();
+			dst->line = p_node->line;
+			dst->column = p_node->column;
+			return dst;
+		}
+		case Node::TYPE_TYPE: {
+			TypeNode *src = static_cast<TypeNode *>(p_node);
+			TypeNode *dst = alloc_node<TypeNode>();
+			dst->vtype = src->vtype;
+			dst->line = src->line;
+			dst->column = src->column;
+			return dst;
+		}
+		case Node::TYPE_BUILT_IN_FUNCTION: {
+			BuiltInFunctionNode *src = static_cast<BuiltInFunctionNode *>(p_node);
+			BuiltInFunctionNode *dst = alloc_node<BuiltInFunctionNode>();
+			dst->function = src->function;
+			dst->line = src->line;
+			dst->column = src->column;
+			return dst;
+		}
+		default:
+			return p_node;
+	}
+}
+
+bool GDScriptParser::_replace_pipe_placeholder(Node *&r_node, Node *p_lhs, int &r_count, int p_line) {
+	if (!r_node) {
+		return true;
+	}
+	switch (r_node->type) {
+		case Node::TYPE_IDENTIFIER: {
+			IdentifierNode *id = static_cast<IdentifierNode *>(r_node);
+			if (id->name == "_") {
+				if (r_count == 0) {
+					r_node = p_lhs;
+				} else {
+					if (!_can_clone_pipe_lhs(p_lhs)) {
+						_set_error("Multiple '_' placeholders require a simple variable or constant on the left of '|>' (assign it to a variable first).", p_line);
+						return false;
+					}
+					r_node = _clone_pipe_lhs(p_lhs);
+				}
+				r_count++;
+			}
+		} break;
+		case Node::TYPE_OPERATOR: {
+			OperatorNode *op = static_cast<OperatorNode *>(r_node);
+			for (int i = 0; i < op->arguments.size(); i++) {
+				if ((op->op == OperatorNode::OP_CALL || op->op == OperatorNode::OP_SAFE_CALL) && i == 1 && op->arguments[0]->type != Node::TYPE_BUILT_IN_FUNCTION && op->arguments[0]->type != Node::TYPE_TYPE) {
+					continue;
+				}
+				if (op->op == OperatorNode::OP_PARENT_CALL && i == 0) {
+					continue;
+				}
+				if ((op->op == OperatorNode::OP_INDEX_NAMED || op->op == OperatorNode::OP_SAFE_INDEX_NAMED) && i == 1) {
+					continue;
+				}
+				if (!_replace_pipe_placeholder(op->arguments.write[i], p_lhs, r_count, p_line)) {
+					return false;
+				}
+			}
+		} break;
+		case Node::TYPE_ARRAY: {
+			ArrayNode *arr = static_cast<ArrayNode *>(r_node);
+			for (int i = 0; i < arr->elements.size(); i++) {
+				if (!_replace_pipe_placeholder(arr->elements.write[i], p_lhs, r_count, p_line)) {
+					return false;
+				}
+			}
+		} break;
+		case Node::TYPE_DICTIONARY: {
+			DictionaryNode *dict = static_cast<DictionaryNode *>(r_node);
+			for (int i = 0; i < dict->elements.size(); i++) {
+				if (!_replace_pipe_placeholder(dict->elements.write[i].key, p_lhs, r_count, p_line)) {
+					return false;
+				}
+				if (!_replace_pipe_placeholder(dict->elements.write[i].value, p_lhs, r_count, p_line)) {
+					return false;
+				}
+			}
+		} break;
+		case Node::TYPE_CAST: {
+			CastNode *cn = static_cast<CastNode *>(r_node);
+			if (!_replace_pipe_placeholder(cn->source_node, p_lhs, r_count, p_line)) {
+				return false;
+			}
+		} break;
+		default:
+			break;
+	}
+	return true;
+}
+
 GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_static, bool p_allow_assign, bool p_parsing_constant) {
 	//Vector<Node*> expressions;
 	//Vector<OperatorNode::Operator> operators;
@@ -313,6 +475,26 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 
 	int op_line = tokenizer->get_token_line(); // when operators are created at the bottom, the line might have been changed (\n found)
 
+	struct PipePlaceholderGuard {
+		int &depth;
+		bool active = false;
+		PipePlaceholderGuard(int &p_depth) :
+				depth(p_depth) {}
+		void enable() {
+			if (!active) {
+				active = true;
+				depth++;
+			}
+		}
+		void disable() {
+			if (active) {
+				active = false;
+				depth--;
+			}
+		}
+		~PipePlaceholderGuard() { disable(); }
+	} _pipe_guard(pipe_placeholder_depth);
+
 	while (true) {
 		/*****************/
 		/* Parse Operand */
@@ -320,6 +502,13 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 
 		if (parenthesis > 0) {
 			//remove empty space (only allowed if inside parenthesis
+			while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+				tokenizer->advance();
+			}
+		}
+
+		bool after_pipe = !expression.empty() && expression[expression.size() - 1].is_op && expression[expression.size() - 1].op == OperatorNode::OP_PIPE;
+		if (after_pipe) {
 			while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
 				tokenizer->advance();
 			}
@@ -663,14 +852,22 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 			}
 
 		} else if (tokenizer->get_token() == GDScriptTokenizer::TK_SELF) {
-			if (p_static) {
-				_set_error("\"self\" isn't allowed in a static function or constant expression.");
-				return nullptr;
-			}
-			//constant defined by tokenizer
-			SelfNode *self = alloc_node<SelfNode>();
-			tokenizer->advance();
-			expr = self;
+		if (current_function && current_function->is_extension) {
+		IdentifierNode *self_id = alloc_node<IdentifierNode>();
+		self_id->name = "__ext_self";
+		self_id->line = tokenizer->get_token_line();
+		tokenizer->advance();
+		expr = self_id;
+		} else {
+		if (p_static) {
+		_set_error("\"self\" isn't allowed in a static function or constant expression.");
+		return nullptr;
+		}
+		//constant defined by tokenizer
+		SelfNode *self = alloc_node<SelfNode>();
+		tokenizer->advance();
+		expr = self;
+		}
 		} else if (tokenizer->get_token() == GDScriptTokenizer::TK_BUILT_IN_TYPE && tokenizer->get_token(1) == GDScriptTokenizer::TK_PERIOD) {
 			Variant::Type bi_type = tokenizer->get_token_type();
 			tokenizer->advance(2);
@@ -744,6 +941,9 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 			FunctionNode *lambda_fn = _parse_lambda_function(current_class, false, nullptr, parenthesis > 0);
 			if (!lambda_fn) {
 				return nullptr;
+			}
+			if (parenthesis > 0) {
+				lambda_ended_statement = false;
 			}
 
 			OperatorNode *funcref_op = alloc_node<OperatorNode>();
@@ -832,6 +1032,24 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 				}
 				expr = op;
 			}
+		} else if (after_pipe && tokenizer->get_token() == GDScriptTokenizer::TK_BUILT_IN_FUNC) {
+			BuiltInFunctionNode *bn = alloc_node<BuiltInFunctionNode>();
+			bn->function = tokenizer->get_token_built_in_func();
+			bn->line = tokenizer->get_token_line();
+			tokenizer->advance();
+			expr = bn;
+		} else if (after_pipe && tokenizer->get_token() == GDScriptTokenizer::TK_BUILT_IN_TYPE) {
+			TypeNode *tn = alloc_node<TypeNode>();
+			tn->vtype = tokenizer->get_token_type();
+			tn->line = tokenizer->get_token_line();
+			tokenizer->advance();
+			expr = tn;
+		} else if (pipe_placeholder_depth > 0 && tokenizer->get_token() == GDScriptTokenizer::TK_WILDCARD) {
+			IdentifierNode *id = alloc_node<IdentifierNode>();
+			id->name = "_";
+			id->line = tokenizer->get_token_line();
+			tokenizer->advance();
+			expr = id;
 		} else if (tokenizer->is_token_literal(0, true)) {
 			// We check with is_token_literal, as this allows us to use match/sync/etc. as a name
 			//identifier (reference)
@@ -1300,8 +1518,9 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 		while (true) {
 			//expressions can be indexed any number of times
 
-			if (tokenizer->get_token() == GDScriptTokenizer::TK_PERIOD) {
-				//indexing using "."
+			if (tokenizer->get_token() == GDScriptTokenizer::TK_PERIOD || tokenizer->get_token() == GDScriptTokenizer::TK_SAFE_PERIOD) {
+				//indexing using "." or "?."
+				bool is_safe = (tokenizer->get_token() == GDScriptTokenizer::TK_SAFE_PERIOD);
 
 				if (tokenizer->get_token(1) != GDScriptTokenizer::TK_CURSOR && !tokenizer->is_token_literal(1)) {
 					// We check with is_token_literal, as this allows us to use match/sync/etc. as a name
@@ -1310,7 +1529,7 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 				} else if (tokenizer->get_token(2) == GDScriptTokenizer::TK_PARENTHESIS_OPEN) {
 					//call!!
 					OperatorNode *op = alloc_node<OperatorNode>();
-					op->op = OperatorNode::OP_CALL;
+					op->op = is_safe ? OperatorNode::OP_SAFE_CALL : OperatorNode::OP_CALL;
 
 					tokenizer->advance();
 
@@ -1340,7 +1559,7 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 					//simple indexing!
 
 					OperatorNode *op = alloc_node<OperatorNode>();
-					op->op = OperatorNode::OP_INDEX_NAMED;
+					op->op = is_safe ? OperatorNode::OP_SAFE_INDEX_NAMED : OperatorNode::OP_INDEX_NAMED;
 					tokenizer->advance();
 
 					StringName identifier;
@@ -1419,6 +1638,14 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 			//remove empty space (only allowed if inside parenthesis
 			while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
 				tokenizer->advance();
+			}
+		} else if (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+			int nl_ofs = 1;
+			while (nl_ofs < 3 && tokenizer->get_token(nl_ofs) == GDScriptTokenizer::TK_NEWLINE) {
+				nl_ofs++;
+			}
+			if (tokenizer->get_token(nl_ofs) == GDScriptTokenizer::TK_OP_PIPE) {
+				tokenizer->advance(nl_ofs);
 			}
 		}
 
@@ -1537,11 +1764,20 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 			case GDScriptTokenizer::TK_OP_ASSIGN_BIT_XOR:
 				_VALIDATE_ASSIGN op = OperatorNode::OP_ASSIGN_BIT_XOR;
 				break;
+			case GDScriptTokenizer::TK_OP_ASSIGN_NULL_COALESCE:
+				_VALIDATE_ASSIGN op = OperatorNode::OP_ASSIGN_NULL_COALESCE;
+				break;
+			case GDScriptTokenizer::TK_OP_NULL_COALESCE:
+				op = OperatorNode::OP_NULL_COALESCE;
+				break;
 			case GDScriptTokenizer::TK_OP_BIT_AND:
 				op = OperatorNode::OP_BIT_AND;
 				break;
 			case GDScriptTokenizer::TK_OP_BIT_OR:
 				op = OperatorNode::OP_BIT_OR;
+				break;
+			case GDScriptTokenizer::TK_OP_PIPE:
+				op = OperatorNode::OP_PIPE;
 				break;
 			case GDScriptTokenizer::TK_OP_BIT_XOR:
 				op = OperatorNode::OP_BIT_XOR;
@@ -1561,11 +1797,21 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 		}
 
 		if (valid) {
+			if (op == OperatorNode::OP_PIPE) {
+				_pipe_guard.enable();
+			} else if (op == OperatorNode::OP_IN || op == OperatorNode::OP_EQUAL || op == OperatorNode::OP_NOT_EQUAL ||
+					op == OperatorNode::OP_LESS || op == OperatorNode::OP_LESS_EQUAL || op == OperatorNode::OP_GREATER || op == OperatorNode::OP_GREATER_EQUAL ||
+					op == OperatorNode::OP_AND || op == OperatorNode::OP_OR || op == OperatorNode::OP_NULL_COALESCE ||
+					op == OperatorNode::OP_TERNARY_IF || op == OperatorNode::OP_TERNARY_ELSE ||
+					(op >= OperatorNode::OP_INIT_ASSIGN && op <= OperatorNode::OP_ASSIGN_NULL_COALESCE)) {
+				_pipe_guard.disable();
+			}
 			e.is_op = true;
 			e.op = op;
 			expression.push_back(e);
 			tokenizer->advance();
 		} else {
+			_pipe_guard.disable();
 			break;
 		}
 	}
@@ -1639,85 +1885,95 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 				case OperatorNode::OP_BIT_OR:
 					priority = 7;
 					break;
+				case OperatorNode::OP_PIPE:
+					priority = 8;
+					break;
+				case OperatorNode::OP_NULL_COALESCE:
+					priority = 9;
+					right_to_left = true;
+					break;
 
 				case OperatorNode::OP_LESS:
-					priority = 8;
+					priority = 10;
 					break;
 				case OperatorNode::OP_LESS_EQUAL:
-					priority = 8;
+					priority = 10;
 					break;
 				case OperatorNode::OP_GREATER:
-					priority = 8;
+					priority = 10;
 					break;
 				case OperatorNode::OP_GREATER_EQUAL:
-					priority = 8;
-					break;
-
-				case OperatorNode::OP_EQUAL:
-					priority = 8;
-					break;
-				case OperatorNode::OP_NOT_EQUAL:
-					priority = 8;
-					break;
-
-				case OperatorNode::OP_IN:
 					priority = 10;
 					break;
 
-				case OperatorNode::OP_NOT:
+				case OperatorNode::OP_EQUAL:
+					priority = 10;
+					break;
+				case OperatorNode::OP_NOT_EQUAL:
+					priority = 10;
+					break;
+
+				case OperatorNode::OP_IN:
 					priority = 11;
+					break;
+
+				case OperatorNode::OP_NOT:
+					priority = 12;
 					unary = true;
 					break;
 				case OperatorNode::OP_AND:
-					priority = 12;
+					priority = 13;
 					break;
 				case OperatorNode::OP_OR:
-					priority = 13;
+					priority = 14;
 					break;
 
 				case OperatorNode::OP_TERNARY_IF:
-					priority = 14;
+					priority = 15;
 					ternary = true;
 					right_to_left = true;
 					break;
 				case OperatorNode::OP_TERNARY_ELSE:
-					priority = 14;
+					priority = 15;
 					error = true;
 					// Rigth-to-left should be false in this case, otherwise it would always error.
 					break;
 
 				case OperatorNode::OP_ASSIGN:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_ADD:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_SUB:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_MUL:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_DIV:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_MOD:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_SHIFT_LEFT:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_SHIFT_RIGHT:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_BIT_AND:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_BIT_OR:
-					priority = 15;
+					priority = 16;
 					break;
 				case OperatorNode::OP_ASSIGN_BIT_XOR:
-					priority = 15;
+					priority = 16;
+					break;
+				case OperatorNode::OP_ASSIGN_NULL_COALESCE:
+					priority = 16;
 					break;
 
 				default: {
@@ -1847,6 +2103,92 @@ GDScriptParser::Node *GDScriptParser::_parse_expression(Node *p_parent, bool p_s
 				return nullptr;
 			}
 
+			if (expression[next_op].op == OperatorNode::OP_PIPE) {
+				Node *lhs = expression[next_op - 1].node;
+				Node *rhs = expression[next_op + 1].node;
+				Node *pipe_result = nullptr;
+
+				int placeholder_count = 0;
+				if (!_replace_pipe_placeholder(rhs, lhs, placeholder_count, op_line)) {
+					return nullptr;
+				}
+
+				if (placeholder_count > 0) {
+					pipe_result = rhs;
+				} else if (rhs->type == Node::TYPE_OPERATOR) {
+					OperatorNode *rhs_op = static_cast<OperatorNode *>(rhs);
+					if (rhs_op->op == OperatorNode::OP_CALL) {
+						if (rhs_op->arguments.size() >= 1 && rhs_op->arguments[0]->type == Node::TYPE_BUILT_IN_FUNCTION &&
+								static_cast<BuiltInFunctionNode *>(rhs_op->arguments[0])->function == GDScriptFunctions::FUNC_FUNCREF) {
+							OperatorNode *call_op = alloc_node<OperatorNode>();
+							call_op->op = OperatorNode::OP_CALL;
+							call_op->line = op_line;
+							call_op->arguments.push_back(rhs_op);
+							IdentifierNode *call_id = alloc_node<IdentifierNode>();
+							call_id->name = "call_func";
+							call_id->line = op_line;
+							call_op->arguments.push_back(call_id);
+							call_op->arguments.push_back(lhs);
+							pipe_result = call_op;
+						} else {
+							int arg_start = 2;
+							if (rhs_op->arguments.size() >= 1 && (rhs_op->arguments[0]->type == Node::TYPE_BUILT_IN_FUNCTION || rhs_op->arguments[0]->type == Node::TYPE_TYPE)) {
+								arg_start = 1;
+							}
+							rhs_op->arguments.insert(arg_start, lhs);
+							pipe_result = rhs_op;
+						}
+					} else if (rhs_op->op == OperatorNode::OP_PARENT_CALL) {
+						rhs_op->arguments.insert(1, lhs);
+						pipe_result = rhs_op;
+					} else if (rhs_op->op == OperatorNode::OP_INDEX_NAMED && rhs_op->arguments.size() == 2) {
+						OperatorNode *call_op = alloc_node<OperatorNode>();
+						call_op->op = OperatorNode::OP_CALL;
+						call_op->line = op_line;
+						call_op->arguments.push_back(rhs_op->arguments[0]);
+						call_op->arguments.push_back(rhs_op->arguments[1]);
+						call_op->arguments.push_back(lhs);
+						pipe_result = call_op;
+					}
+				} else if (rhs->type == Node::TYPE_BUILT_IN_FUNCTION || rhs->type == Node::TYPE_TYPE) {
+					OperatorNode *call_op = alloc_node<OperatorNode>();
+					call_op->op = OperatorNode::OP_CALL;
+					call_op->line = op_line;
+					call_op->arguments.push_back(rhs);
+					call_op->arguments.push_back(lhs);
+					pipe_result = call_op;
+				} else if (rhs->type == Node::TYPE_IDENTIFIER) {
+					IdentifierNode *id = static_cast<IdentifierNode *>(rhs);
+					OperatorNode *call_op = alloc_node<OperatorNode>();
+					call_op->op = OperatorNode::OP_CALL;
+					call_op->line = op_line;
+					if (id->declared_block != nullptr) {
+						call_op->arguments.push_back(id);
+						IdentifierNode *call_id = alloc_node<IdentifierNode>();
+						call_id->name = "call_func";
+						call_id->line = op_line;
+						call_op->arguments.push_back(call_id);
+					} else {
+						SelfNode *self_node = alloc_node<SelfNode>();
+						self_node->line = op_line;
+						call_op->arguments.push_back(self_node);
+						call_op->arguments.push_back(id);
+					}
+					call_op->arguments.push_back(lhs);
+					pipe_result = call_op;
+				}
+
+				if (!pipe_result) {
+					_set_error("Right-hand side of '|>' must be a function/method call or an expression using '_'.", op_line);
+					return nullptr;
+				}
+
+				expression.write[next_op - 1].node = pipe_result;
+				expression.remove(next_op);
+				expression.remove(next_op);
+				continue;
+			}
+
 			op->arguments.push_back(expression[next_op - 1].node); //expression goes as left
 			op->arguments.push_back(expression[next_op + 1].node); //next expression goes as right
 
@@ -1951,6 +2293,8 @@ GDScriptParser::Node *GDScriptParser::_reduce_expression(Node *p_node, bool p_to
 				//nothing much
 				return op;
 
+			} else if (op->op == OperatorNode::OP_SAFE_CALL || op->op == OperatorNode::OP_SAFE_INDEX_NAMED) {
+				return op;
 			} else if (op->op == OperatorNode::OP_CALL) {
 				//can reduce base type constructors
 				if ((op->arguments[0]->type == Node::TYPE_TYPE || (op->arguments[0]->type == Node::TYPE_BUILT_IN_FUNCTION && GDScriptFunctions::is_deterministic(static_cast<BuiltInFunctionNode *>(op->arguments[0])->function))) && last_not_constant == 0) {
@@ -2081,7 +2425,8 @@ GDScriptParser::Node *GDScriptParser::_reduce_expression(Node *p_node, bool p_to
 				case OperatorNode::OP_ASSIGN_SHIFT_RIGHT:
 				case OperatorNode::OP_ASSIGN_BIT_AND:
 				case OperatorNode::OP_ASSIGN_BIT_OR:
-				case OperatorNode::OP_ASSIGN_BIT_XOR: {
+				case OperatorNode::OP_ASSIGN_BIT_XOR:
+				case OperatorNode::OP_ASSIGN_NULL_COALESCE: {
 					if (op->arguments[0]->type == Node::TYPE_CONSTANT) {
 						_set_error("Can't assign to constant", tokenizer->get_token_line() - 1);
 						error_line = op->line;
@@ -2209,6 +2554,14 @@ GDScriptParser::Node *GDScriptParser::_reduce_expression(Node *p_node, bool p_to
 				} break;
 				case OperatorNode::OP_BIT_XOR: {
 					_REDUCE_BINARY(Variant::OP_BIT_XOR);
+				} break;
+				case OperatorNode::OP_NULL_COALESCE: {
+					ConstantNode *lhs = static_cast<ConstantNode *>(op->arguments[0]);
+					if (lhs->value.get_type() == Variant::NIL) {
+						return op->arguments[1];
+					} else {
+						return op->arguments[0];
+					}
 				} break;
 				case OperatorNode::OP_TERNARY_IF: {
 					if (static_cast<ConstantNode *>(op->arguments[0])->value.booleanize()) {
@@ -3807,10 +4160,14 @@ GDScriptParser::FunctionNode *GDScriptParser::_parse_lambda_function(ClassNode *
 	BlockNode *block = alloc_node<BlockNode>();
 	block->parent_class = p_class;
 
-	bool is_multiline = (tokenizer->get_token() == GDScriptTokenizer::TK_COLON && tokenizer->get_token(1) == GDScriptTokenizer::TK_NEWLINE);
-
-	if (!_enter_indent_block(block)) {
-		_set_error("Expected ':' and body for lambda.");
+	bool is_fat_arrow = (tokenizer->get_token() == GDScriptTokenizer::TK_FAT_ARROW);
+	if (is_fat_arrow) {
+		tokenizer->advance();
+		while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+			tokenizer->advance();
+		}
+	} else if (!_enter_indent_block(block)) {
+		_set_error("Expected ':' or '=>' and body for lambda.");
 		return nullptr;
 	}
 
@@ -3849,14 +4206,36 @@ GDScriptParser::FunctionNode *GDScriptParser::_parse_lambda_function(ClassNode *
 	parenthesis = 0;
 	in_lambda = true;
 	lambda_allow_captures = p_allow_captures;
-	lambda_inline_expr = p_inline_expr && !is_multiline;
+	lambda_inline_expr = p_inline_expr;
 	lambda_ended_statement = false;
 	lambda_current_fn = function;
 	lambda_outer_fn = prev_func;
 	lambda_outer_block = prev_block;
 	lambda_captures = r_captures;
 
-	_parse_block(block, false);
+	if (is_fat_arrow) {
+#ifdef DEBUG_ENABLED
+		NewLineNode *nl = alloc_node<NewLineNode>();
+		nl->line = tokenizer->get_token_line();
+		block->statements.push_back(nl);
+#endif
+		Node *expr = _parse_and_reduce_expression(block, false);
+		if (expr && !error_set) {
+			if (return_type.has_type && return_type.kind == DataType::BUILTIN && return_type.builtin_type == Variant::NIL) {
+				block->statements.push_back(expr);
+			} else {
+				ControlFlowNode *cf_return = alloc_node<ControlFlowNode>();
+				cf_return->cf_type = ControlFlowNode::CF_RETURN;
+				cf_return->line = expr->line;
+				cf_return->arguments.push_back(expr);
+				block->statements.push_back(cf_return);
+				block->has_return = true;
+			}
+			block->end_line = tokenizer->get_token_line();
+		}
+	} else {
+		_parse_block(block, false);
+	}
 
 	current_function = prev_func;
 	current_block = prev_block;
@@ -4254,41 +4633,109 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 
 				tokenizer->advance();
 				StringName name;
+				bool is_extension = false;
+				DataType ext_target_type;
+				StringName ext_method_name;
+				int fnline = tokenizer->get_token_line();
 
-				if (_get_completable_identifier(COMPLETION_VIRTUAL_FUNC, name)) {
-				}
-
-				if (name == StringName()) {
-					_set_error("Expected an identifier after \"func\" (syntax: \"func <identifier>([arguments]):\").");
-					return;
-				}
-
-				for (int i = 0; i < p_class->functions.size(); i++) {
-					if (p_class->functions[i]->name == name) {
-						_set_error("The function \"" + String(name) + "\" already exists in this class (at line " + itos(p_class->functions[i]->line) + ").");
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_BUILT_IN_TYPE && tokenizer->get_token(1) == GDScriptTokenizer::TK_PERIOD) {
+					if (_static) {
+						_set_error("Extension functions cannot be marked \"static\".");
+						return;
 					}
-				}
-				for (int i = 0; i < p_class->static_functions.size(); i++) {
-					if (p_class->static_functions[i]->name == name) {
-						_set_error("The function \"" + String(name) + "\" already exists in this class (at line " + itos(p_class->static_functions[i]->line) + ").");
+					is_extension = true;
+					ext_target_type.has_type = true;
+					Variant::Type bt = tokenizer->get_token_type();
+					if (bt == Variant::OBJECT) {
+						ext_target_type.kind = DataType::NATIVE;
+						ext_target_type.native_type = "Object";
+					} else {
+						ext_target_type.kind = DataType::BUILTIN;
+						ext_target_type.builtin_type = bt;
 					}
-				}
+					tokenizer->advance(2);
+					if (!tokenizer->is_token_literal()) {
+						_set_error("Expected method name after '.' in extension function.");
+						return;
+					}
+					ext_method_name = tokenizer->get_token_literal();
+					tokenizer->advance();
+					name = vformat("_ext_%s_%s_%d", Variant::get_type_name(bt), String(ext_method_name), fnline);
+				} else if (tokenizer->get_token() == GDScriptTokenizer::TK_IDENTIFIER && tokenizer->get_token(1) == GDScriptTokenizer::TK_PERIOD) {
+					if (_static) {
+						_set_error("Extension functions cannot be marked \"static\".");
+						return;
+					}
+					is_extension = true;
+					String full_type = tokenizer->get_token_identifier();
+					tokenizer->advance();
+					while (tokenizer->get_token() == GDScriptTokenizer::TK_PERIOD) {
+						tokenizer->advance();
+						if (!tokenizer->is_token_literal()) {
+							_set_error("Expected identifier after '.' in extension function.");
+							return;
+						}
+						if (tokenizer->get_token(1) == GDScriptTokenizer::TK_PERIOD) {
+							full_type += "." + String(tokenizer->get_token_literal());
+							tokenizer->advance();
+						} else {
+							ext_method_name = tokenizer->get_token_literal();
+							tokenizer->advance();
+							break;
+						}
+					}
+					if (ext_method_name == StringName()) {
+						_set_error("Expected method name after '.' in extension function.");
+						return;
+					}
+					ext_target_type.has_type = true;
+					if (full_type == "Variant") {
+						ext_target_type.kind = DataType::BUILTIN;
+						ext_target_type.builtin_type = Variant::NIL;
+					} else if (ClassDB::class_exists(full_type) || ClassDB::class_exists("_" + full_type)) {
+						ext_target_type.kind = DataType::NATIVE;
+						ext_target_type.native_type = full_type;
+					} else {
+						ext_target_type.kind = DataType::UNRESOLVED;
+						ext_target_type.native_type = full_type;
+					}
+					name = vformat("_ext_%s_%s_%d", full_type.replace(".", "_"), String(ext_method_name), fnline);
+				} else {
+					if (_get_completable_identifier(COMPLETION_VIRTUAL_FUNC, name)) {
+					}
+
+					if (name == StringName()) {
+						_set_error("Expected an identifier after \"func\" (syntax: \"func <identifier>([arguments]):\").");
+						return;
+					}
+
+					for (int i = 0; i < p_class->functions.size(); i++) {
+						if (p_class->functions[i]->name == name) {
+							_set_error("The function \"" + String(name) + "\" already exists in this class (at line " + itos(p_class->functions[i]->line) + ").");
+						}
+					}
+					for (int i = 0; i < p_class->static_functions.size(); i++) {
+						if (p_class->static_functions[i]->name == name) {
+							_set_error("The function \"" + String(name) + "\" already exists in this class (at line " + itos(p_class->static_functions[i]->line) + ").");
+						}
+					}
 
 #ifdef DEBUG_ENABLED
-				if (p_class->constant_expressions.has(name)) {
-					_add_warning(GDScriptWarning::FUNCTION_CONFLICTS_CONSTANT, -1, name);
-				}
-				for (int i = 0; i < p_class->variables.size(); i++) {
-					if (p_class->variables[i].identifier == name) {
-						_add_warning(GDScriptWarning::FUNCTION_CONFLICTS_VARIABLE, -1, name);
-					}
-				}
-				for (int i = 0; i < p_class->subclasses.size(); i++) {
-					if (p_class->subclasses[i]->name == name) {
+					if (p_class->constant_expressions.has(name)) {
 						_add_warning(GDScriptWarning::FUNCTION_CONFLICTS_CONSTANT, -1, name);
 					}
-				}
+					for (int i = 0; i < p_class->variables.size(); i++) {
+						if (p_class->variables[i].identifier == name) {
+							_add_warning(GDScriptWarning::FUNCTION_CONFLICTS_VARIABLE, -1, name);
+						}
+					}
+					for (int i = 0; i < p_class->subclasses.size(); i++) {
+						if (p_class->subclasses[i]->name == name) {
+							_add_warning(GDScriptWarning::FUNCTION_CONFLICTS_CONSTANT, -1, name);
+						}
+					}
 #endif // DEBUG_ENABLED
+				}
 
 				if (tokenizer->get_token() != GDScriptTokenizer::TK_PARENTHESIS_OPEN) {
 					_set_error("Expected \"(\" after the identifier (syntax: \"func <identifier>([arguments]):\" ).");
@@ -4304,7 +4751,16 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 				Vector<int> arguments_usage;
 #endif // DEBUG_ENABLED
 
-				int fnline = tokenizer->get_token_line();
+				if (is_extension) {
+					arguments.push_back("__ext_self");
+					argument_types.push_back(ext_target_type);
+#ifdef DEBUG_ENABLED
+					arguments_usage.push_back(1);
+#endif // DEBUG_ENABLED
+					_static = true;
+				}
+
+				fnline = tokenizer->get_token_line();
 
 				if (tokenizer->get_token() != GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
 					//has arguments
@@ -4407,6 +4863,9 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 
 				FunctionNode *function = alloc_node<FunctionNode>();
 				function->name = name;
+				function->is_extension = is_extension;
+				function->extension_method_name = ext_method_name;
+				function->extension_target_type = ext_target_type;
 				function->arguments = arguments;
 				function->argument_types = argument_types;
 				function->default_values = default_values;
@@ -4484,7 +4943,13 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 					}
 				}
 
-				if (!_enter_indent_block(block)) {
+				bool is_fat_arrow = (tokenizer->get_token() == GDScriptTokenizer::TK_FAT_ARROW);
+				if (is_fat_arrow) {
+					tokenizer->advance();
+					while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+						tokenizer->advance();
+					}
+				} else if (!_enter_indent_block(block)) {
 					_set_error(vformat("Indented block expected after declaration of \"%s\" function.", function->name));
 					return;
 				}
@@ -4500,8 +4965,41 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 				current_function = function;
 				function->body = block;
 				current_block = block;
-				_parse_block(block, _static);
-				current_block = nullptr;
+
+				if (is_fat_arrow) {
+#ifdef DEBUG_ENABLED
+					NewLineNode *nl = alloc_node<NewLineNode>();
+					nl->line = tokenizer->get_token_line();
+					block->statements.push_back(nl);
+#endif
+					Node *expr = _parse_and_reduce_expression(block, _static);
+					if (!expr || error_set) {
+						current_block = nullptr;
+						current_function = nullptr;
+						return;
+					}
+					bool is_void = (name == "_init") || (return_type.has_type && return_type.kind == DataType::BUILTIN && return_type.builtin_type == Variant::NIL);
+					if (is_void) {
+						block->statements.push_back(expr);
+					} else {
+						ControlFlowNode *cf_return = alloc_node<ControlFlowNode>();
+						cf_return->cf_type = ControlFlowNode::CF_RETURN;
+						cf_return->line = expr->line;
+						cf_return->arguments.push_back(expr);
+						block->statements.push_back(cf_return);
+						block->has_return = true;
+					}
+					block->end_line = tokenizer->get_token_line();
+					current_block = nullptr;
+					current_function = nullptr;
+					if (!_end_statement()) {
+						_set_end_statement_error("func");
+						return;
+					}
+				} else {
+					_parse_block(block, _static);
+					current_block = nullptr;
+				}
 
 				//arguments
 			} break;
@@ -4577,20 +5075,35 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 					return;
 				}
 				tokenizer->advance();
+				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+				}
 				String category_name = "Script Variables";
-				if (tokenizer->get_token() == GDScriptTokenizer::TK_CONSTANT && tokenizer->get_token_constant().get_type() == Variant::STRING) {
-					category_name = tokenizer->get_token_constant();
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
+					// Allow export_category() to default to "Script Variables"
+				} else {
+					parenthesis++;
+					Node *subexpr = _parse_and_reduce_expression(p_class, true, true);
+					parenthesis--;
+					if (!subexpr) {
+						if (_recover_from_completion()) {
+							break;
+						}
+						return;
+					}
+					if (subexpr->type != Node::TYPE_CONSTANT || static_cast<ConstantNode *>(subexpr)->value.get_type() != Variant::STRING) {
+						_set_error("Expected a string constant for category name.");
+						return;
+					}
+					category_name = static_cast<ConstantNode *>(subexpr)->value;
 					if (category_name.empty()) {
 						category_name = "Script Variables";
 					}
-					tokenizer->advance();
-				} else if (tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
-					// Allow export_category() to default to "Script Variables"
-				} else {
-					_set_error("Expected a string constant for category name.");
-					return;
 				}
 
+				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+				}
 				if (tokenizer->get_token() != GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
 					_set_error("Expected ')' after 'export_category' arguments.");
 					return;
@@ -4615,22 +5128,51 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 					return;
 				}
 				tokenizer->advance();
-				if (tokenizer->get_token() != GDScriptTokenizer::TK_CONSTANT || tokenizer->get_token_constant().get_type() != Variant::STRING) {
+				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+				}
+
+				parenthesis++;
+				Node *name_expr = _parse_and_reduce_expression(p_class, true, true);
+				parenthesis--;
+				if (!name_expr) {
+					if (_recover_from_completion()) {
+						break;
+					}
+					return;
+				}
+				if (name_expr->type != Node::TYPE_CONSTANT || static_cast<ConstantNode *>(name_expr)->value.get_type() != Variant::STRING) {
 					_set_error("Expected a string constant for group name.");
 					return;
 				}
-				String group_name = tokenizer->get_token_constant();
+				String group_name = static_cast<ConstantNode *>(name_expr)->value;
 				String prefix = "";
 
-				tokenizer->advance();
+				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+				}
 				if (tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
 					tokenizer->advance();
-					if (tokenizer->get_token() != GDScriptTokenizer::TK_CONSTANT || tokenizer->get_token_constant().get_type() != Variant::STRING) {
+					while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+						tokenizer->advance();
+					}
+					parenthesis++;
+					Node *prefix_expr = _parse_and_reduce_expression(p_class, true, true);
+					parenthesis--;
+					if (!prefix_expr) {
+						if (_recover_from_completion()) {
+							break;
+						}
+						return;
+					}
+					if (prefix_expr->type != Node::TYPE_CONSTANT || static_cast<ConstantNode *>(prefix_expr)->value.get_type() != Variant::STRING) {
 						_set_error("Expected a string constant for group prefix.");
 						return;
 					}
-					prefix = tokenizer->get_token_constant();
-					tokenizer->advance();
+					prefix = static_cast<ConstantNode *>(prefix_expr)->value;
+					while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+						tokenizer->advance();
+					}
 				}
 
 				if (tokenizer->get_token() != GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
@@ -4647,6 +5189,178 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 
 				if (!_end_statement()) {
 					_set_end_statement_error("export_group");
+					return;
+				}
+			} break;
+			case GDScriptTokenizer::TK_PR_EXPORT_BUTTON: {
+				int btn_line = tokenizer->get_token_line();
+				tokenizer->advance();
+				if (tokenizer->get_token() != GDScriptTokenizer::TK_PARENTHESIS_OPEN) {
+					_set_error("Expected '(' after 'export_button'.");
+					return;
+				}
+				tokenizer->advance();
+				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+				}
+
+				String button_label = "Button";
+				String label_method_name;
+
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
+					FunctionNode *label_fn = _parse_lambda_function(p_class, false, nullptr, true);
+					if (!label_fn) {
+						return;
+					}
+					if (!label_fn->arguments.empty()) {
+						_set_error("'export_button' label lambda cannot take arguments.", label_fn->line);
+						return;
+					}
+					label_method_name = label_fn->name;
+					lambda_ended_statement = false;
+				} else {
+					parenthesis++;
+					Node *label_expr = _parse_and_reduce_expression(p_class, true, true);
+					parenthesis--;
+					if (!label_expr) {
+						if (_recover_from_completion()) {
+							break;
+						}
+						return;
+					}
+					if (label_expr->type != Node::TYPE_CONSTANT || static_cast<ConstantNode *>(label_expr)->value.get_type() != Variant::STRING) {
+						_set_error("Expected a string constant or lambda for button label.");
+						return;
+					}
+					button_label = static_cast<ConstantNode *>(label_expr)->value;
+					if (button_label.empty()) {
+						_set_error("Button label cannot be empty.");
+						return;
+					}
+				}
+				while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+					tokenizer->advance();
+				}
+
+				String second_arg;
+				bool has_second_arg = false;
+				String third_arg;
+				bool has_third_arg = false;
+
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
+					tokenizer->advance();
+					while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+						tokenizer->advance();
+					}
+					bool parse_as_const = (tokenizer->get_token() == GDScriptTokenizer::TK_CONSTANT ||
+							tokenizer->get_token() == GDScriptTokenizer::TK_PARENTHESIS_OPEN ||
+							(tokenizer->is_token_literal() && p_class->constant_expressions.has(tokenizer->get_token_literal())));
+					if (parse_as_const) {
+						parenthesis++;
+						Node *second_expr = _parse_and_reduce_expression(p_class, true, true);
+						parenthesis--;
+						if (!second_expr) {
+							if (_recover_from_completion()) {
+								break;
+							}
+							return;
+						}
+						if (second_expr->type != Node::TYPE_CONSTANT || static_cast<ConstantNode *>(second_expr)->value.get_type() != Variant::STRING) {
+							_set_error("Expected a method name or string constant after ',' in 'export_button'.");
+							return;
+						}
+						second_arg = static_cast<ConstantNode *>(second_expr)->value;
+					} else if (tokenizer->is_token_literal()) {
+						second_arg = tokenizer->get_token_literal();
+						tokenizer->advance();
+					} else {
+						_set_error("Expected a method name or icon string after ',' in 'export_button'.");
+						return;
+					}
+					has_second_arg = true;
+					while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+						tokenizer->advance();
+					}
+
+					if (tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
+						tokenizer->advance();
+						while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+							tokenizer->advance();
+						}
+						parenthesis++;
+						Node *third_expr = _parse_and_reduce_expression(p_class, true, true);
+						parenthesis--;
+						if (!third_expr) {
+							if (_recover_from_completion()) {
+								break;
+							}
+							return;
+						}
+						if (third_expr->type != Node::TYPE_CONSTANT || static_cast<ConstantNode *>(third_expr)->value.get_type() != Variant::STRING) {
+							_set_error("Expected a string constant for button icon name.");
+							return;
+						}
+						third_arg = static_cast<ConstantNode *>(third_expr)->value;
+						has_third_arg = true;
+						while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+							tokenizer->advance();
+						}
+					}
+				}
+
+				if (tokenizer->get_token() != GDScriptTokenizer::TK_PARENTHESIS_CLOSE) {
+					_set_error("Expected ')' after 'export_button' arguments.");
+					return;
+				}
+				tokenizer->advance();
+
+				String method_name;
+				String icon_name;
+
+				if (tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
+					if (has_third_arg) {
+						_set_error("Too many arguments for 'export_button' with lambda.");
+						return;
+					}
+					icon_name = has_second_arg ? second_arg : String();
+
+					FunctionNode *btn_fn = _parse_lambda_function(p_class, false, nullptr, false);
+					if (!btn_fn) {
+						return;
+					}
+					if (!btn_fn->arguments.empty()) {
+						_set_error("'export_button' lambda cannot take arguments.", btn_fn->line);
+						return;
+					}
+					method_name = btn_fn->name;
+				} else {
+					if (!has_second_arg || second_arg.empty()) {
+						_set_error("Expected 'lambda():' or a method name in 'export_button'.");
+						return;
+					}
+					method_name = second_arg;
+					icon_name = has_third_arg ? third_arg : String();
+				}
+
+				String hint_str = method_name;
+				if (!label_method_name.empty()) {
+					hint_str += "|" + icon_name + "|" + label_method_name;
+				} else if (!icon_name.empty()) {
+					hint_str += "|" + icon_name;
+				}
+
+				ClassNode::Member button_member;
+				button_member.identifier = vformat("__export_button_%d_%d", btn_line, p_class->variables.size());
+				button_member._export = PropertyInfo(Variant::NIL, button_label, PROPERTY_HINT_NONE, hint_str, PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_BUTTON);
+#ifdef TOOLS_ENABLED
+				button_member._export.tooltip = current_export.tooltip;
+				current_export.tooltip = "";
+#endif
+				button_member.line = btn_line;
+				p_class->variables.push_back(button_member);
+
+				if (!_end_statement()) {
+					_set_end_statement_error("export_button");
 					return;
 				}
 			} break;
@@ -5615,7 +6329,6 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 #endif // DEBUG_ENABLED
 							}
 							member.setter = setter_fn->name;
-							lambda_ended_statement = false;
 						} else {
 							if (!tokenizer->is_token_literal()) {
 								_set_error("Expected an identifier for the setter function after \"setget\".");
@@ -5630,6 +6343,10 @@ void GDScriptParser::_parse_class(ClassNode *p_class) {
 					if (tokenizer->get_token() == GDScriptTokenizer::TK_COMMA) {
 						//there is a getter
 						tokenizer->advance();
+						lambda_ended_statement = false;
+						while (tokenizer->get_token() == GDScriptTokenizer::TK_NEWLINE) {
+							tokenizer->advance();
+						}
 
 						if (tokenizer->get_token() == GDScriptTokenizer::TK_PR_LAMBDA) {
 							FunctionNode *getter_fn = _parse_lambda_function(p_class, false, nullptr, false);
@@ -6146,51 +6863,52 @@ String GDScriptParser::DataType::to_string() const {
 	if (!has_type) {
 		return "var";
 	}
+	String suffix = is_nullable ? "?" : "";
 	switch (kind) {
 		case BUILTIN: {
 			if (builtin_type == Variant::NIL) {
 				return "null";
 			}
-			return Variant::get_type_name(builtin_type);
+			return Variant::get_type_name(builtin_type) + suffix;
 		} break;
 		case NATIVE: {
 			if (is_meta_type) {
-				return "GDScriptNativeClass";
+				return "GDScriptNativeClass" + suffix;
 			}
-			return native_type.operator String();
+			return native_type.operator String() + suffix;
 		} break;
 
 		case GDSCRIPT: {
 			Ref<GDScript> gds = script_type;
 			const String &gds_class = gds->get_script_class_name();
 			if (!gds_class.empty()) {
-				return gds_class;
+				return gds_class + suffix;
 			}
 			FALLTHROUGH;
 		}
 		case SCRIPT: {
 			if (is_meta_type) {
-				return script_type->get_class_name().operator String();
+				return script_type->get_class_name().operator String() + suffix;
 			}
 			String name = script_type->get_name();
 			if (name != String()) {
-				return name;
+				return name + suffix;
 			}
 			name = script_type->get_path().get_file();
 			if (name != String()) {
-				return name;
+				return name + suffix;
 			}
-			return native_type.operator String();
+			return native_type.operator String() + suffix;
 		} break;
 		case CLASS: {
 			ERR_FAIL_COND_V(!class_type, String());
 			if (is_meta_type) {
-				return "GDScript";
+				return "GDScript" + suffix;
 			}
 			if (class_type->name == StringName()) {
-				return "self";
+				return "self" + suffix;
 			}
-			return class_type->name.operator String();
+			return class_type->name.operator String() + suffix;
 		} break;
 		case UNRESOLVED: {
 		} break;
@@ -6311,6 +7029,15 @@ bool GDScriptParser::_parse_type(DataType &r_type, bool p_can_be_void) {
 		r_type.native_type = full_name;
 	}
 
+	if (tokenizer->get_token() == GDScriptTokenizer::TK_QUESTION_MARK) {
+		if (r_type.kind == DataType::BUILTIN && r_type.builtin_type == Variant::NIL) {
+			_set_error("\"void\" cannot be nullable.");
+			return false;
+		}
+		r_type.is_nullable = true;
+		tokenizer->advance();
+	}
+
 	return true;
 }
 
@@ -6327,6 +7054,7 @@ GDScriptParser::DataType GDScriptParser::_resolve_type(const DataType &p_source,
 
 	DataType result;
 	result.has_type = true;
+	result.is_nullable = p_source.is_nullable;
 
 	while (name_part < full_name.size()) {
 		bool found = false;
@@ -6557,6 +7285,7 @@ GDScriptParser::DataType GDScriptParser::_type_from_gdtype(const GDScriptDataTyp
 	}
 
 	result.has_type = true;
+	result.is_nullable = p_gdtype.is_nullable;
 	result.builtin_type = p_gdtype.builtin_type;
 	result.native_type = p_gdtype.native_type;
 	result.script_type = Ref<Script>(p_gdtype.script_type);
@@ -6739,6 +7468,14 @@ bool GDScriptParser::_is_type_compatible(const DataType &p_container, const Data
 	ERR_FAIL_COND_V(p_container.kind == DataType::UNRESOLVED, false);
 	ERR_FAIL_COND_V(p_expression.kind == DataType::UNRESOLVED, false);
 
+	if (p_expression.is_nullable && !p_container.is_nullable) {
+		return false;
+	}
+
+	if (p_container.is_nullable && p_expression.kind == DataType::BUILTIN && p_expression.builtin_type == Variant::NIL) {
+		return true;
+	}
+
 	if (p_container.kind == DataType::BUILTIN && p_expression.kind == DataType::BUILTIN) {
 		bool valid = p_container.builtin_type == p_expression.builtin_type;
 		if (p_allow_implicit_conversion) {
@@ -6874,7 +7611,7 @@ bool GDScriptParser::_is_type_compatible(const DataType &p_container, const Data
 GDScriptParser::Node *GDScriptParser::_get_default_value_for_type(const DataType &p_type, int p_line) {
 	Node *result;
 
-	if (p_type.has_type && p_type.kind == DataType::BUILTIN && p_type.builtin_type != Variant::NIL && p_type.builtin_type != Variant::OBJECT) {
+	if (!p_type.is_nullable && p_type.has_type && p_type.kind == DataType::BUILTIN && p_type.builtin_type != Variant::NIL && p_type.builtin_type != Variant::OBJECT) {
 		if (p_type.builtin_type == Variant::ARRAY) {
 			result = alloc_node<ArrayNode>();
 		} else if (p_type.builtin_type == Variant::DICTIONARY) {
@@ -6963,6 +7700,9 @@ GDScriptParser::DataType GDScriptParser::_reduce_node_type(Node *p_node) {
 			} else {
 				node_type = _reduce_identifier_type(nullptr, id->name, id->line, false);
 			}
+			if (node_type.is_nullable && narrowed_non_null.has(id->name)) {
+				node_type.is_nullable = false;
+			}
 		} break;
 		case Node::TYPE_CAST: {
 			CastNode *cn = static_cast<CastNode *>(p_node);
@@ -7001,8 +7741,12 @@ GDScriptParser::DataType GDScriptParser::_reduce_node_type(Node *p_node) {
 
 			switch (op->op) {
 				case OperatorNode::OP_CALL:
+				case OperatorNode::OP_SAFE_CALL:
 				case OperatorNode::OP_PARENT_CALL: {
 					node_type = _reduce_function_call_type(op);
+					if (op->op == OperatorNode::OP_SAFE_CALL && node_type.has_type && !(node_type.kind == DataType::BUILTIN && node_type.builtin_type == Variant::NIL)) {
+						node_type.is_nullable = true;
+					}
 				} break;
 				case OperatorNode::OP_YIELD: {
 					if (op->arguments.size() == 2) {
@@ -7125,6 +7869,26 @@ GDScriptParser::DataType GDScriptParser::_reduce_node_type(Node *p_node) {
 #endif // DEBUG_ENABLED
 
 				} break;
+				case OperatorNode::OP_NULL_COALESCE: {
+					if (op->arguments.size() != 2) {
+						_set_error("Parser bug: null coalesce operation without 2 arguments.", op->line);
+						ERR_FAIL_V(DataType());
+					}
+					DataType lhs_type = _reduce_node_type(op->arguments[0]);
+					DataType rhs_type = _reduce_node_type(op->arguments[1]);
+					if (lhs_type.has_type && lhs_type.kind == DataType::BUILTIN && lhs_type.builtin_type == Variant::NIL) {
+						node_type = rhs_type;
+					} else if (lhs_type.has_type && rhs_type.has_type) {
+						DataType lhs_unwrapped = lhs_type;
+						lhs_unwrapped.is_nullable = false;
+						if (lhs_unwrapped == rhs_type || _is_type_compatible(lhs_unwrapped, rhs_type)) {
+							node_type = lhs_unwrapped;
+							node_type.is_nullable = rhs_type.is_nullable;
+						} else if (_is_type_compatible(rhs_type, lhs_unwrapped)) {
+							node_type = rhs_type;
+						}
+					}
+				} break;
 				// Ternary operators
 				case OperatorNode::OP_TERNARY_IF: {
 					if (op->arguments.size() != 3) {
@@ -7161,12 +7925,15 @@ GDScriptParser::DataType GDScriptParser::_reduce_node_type(Node *p_node) {
 				case OperatorNode::OP_ASSIGN_BIT_AND:
 				case OperatorNode::OP_ASSIGN_BIT_OR:
 				case OperatorNode::OP_ASSIGN_BIT_XOR:
+				case OperatorNode::OP_ASSIGN_NULL_COALESCE:
 				case OperatorNode::OP_INIT_ASSIGN: {
 					_set_error("Assignment inside an expression isn't allowed (parser bug?).", op->line);
 					return DataType();
 
 				} break;
-				case OperatorNode::OP_INDEX_NAMED: {
+				case OperatorNode::OP_INDEX_NAMED:
+				case OperatorNode::OP_SAFE_INDEX_NAMED: {
+					bool is_safe_index = (op->op == OperatorNode::OP_SAFE_INDEX_NAMED);
 					if (op->arguments.size() != 2) {
 						_set_error("Parser bug: named index with invalid arguments.", op->line);
 						ERR_FAIL_V(DataType());
@@ -7178,6 +7945,11 @@ GDScriptParser::DataType GDScriptParser::_reduce_node_type(Node *p_node) {
 
 					DataType base_type = _reduce_node_type(op->arguments[0]);
 					IdentifierNode *member_id = static_cast<IdentifierNode *>(op->arguments[1]);
+
+					if (!is_safe_index && check_types && !for_completion && base_type.has_type && base_type.is_nullable) {
+						_set_error("Cannot access member \"" + String(member_id->name) + "\" on nullable type \"" + base_type.to_string() + "\". Check for null or use '?.' instead.", op->line);
+						return DataType();
+					}
 
 					if (base_type.has_type) {
 						if (check_types && base_type.kind == DataType::BUILTIN) {
@@ -7218,6 +7990,9 @@ GDScriptParser::DataType GDScriptParser::_reduce_node_type(Node *p_node) {
 						}
 					} else {
 						_mark_line_as_unsafe(op->line);
+					}
+					if (is_safe_index && node_type.has_type && !(node_type.kind == DataType::BUILTIN && node_type.builtin_type == Variant::NIL)) {
+						node_type.is_nullable = true;
 					}
 					if (error_set) {
 						return DataType();
@@ -7415,7 +8190,153 @@ GDScriptParser::DataType GDScriptParser::_reduce_node_type(Node *p_node) {
 	return node_type;
 }
 
-bool GDScriptParser::_get_function_signature(DataType &p_base_type, const StringName &p_function, DataType &r_return_type, List<DataType> &r_arg_types, int &r_default_arg_count, bool &r_static, bool &r_vararg) const {
+StringName GDScriptParser::_get_extension_target_key(const DataType &p_type) const {
+	if (!p_type.has_type) {
+		return StringName();
+	}
+	switch (p_type.kind) {
+		case DataType::BUILTIN: {
+			if (p_type.builtin_type == Variant::NIL) {
+				return "Variant";
+			}
+			return Variant::get_type_name(p_type.builtin_type);
+		}
+		case DataType::NATIVE: {
+			String ns = p_type.native_type;
+			return ns.begins_with("_") ? StringName(ns.substr(1)) : p_type.native_type;
+		}
+		case DataType::GDSCRIPT:
+		case DataType::SCRIPT: {
+			if (p_type.script_type.is_valid()) {
+				if (!p_type.script_type->get_path().empty()) {
+					return p_type.script_type->get_path();
+				}
+				return p_type.script_type->get_name();
+			}
+		} break;
+		case DataType::CLASS: {
+			if (p_type.class_type) {
+				Vector<String> parts;
+				const ClassNode *c = p_type.class_type;
+				while (c->owner) {
+					parts.push_back(c->name);
+					c = c->owner;
+				}
+				String fqn = self_path;
+				for (int i = parts.size() - 1; i >= 0; i--) {
+					fqn += "::" + parts[i];
+				}
+				return fqn;
+			}
+		} break;
+		default:
+			break;
+	}
+	return StringName();
+}
+
+static const GDScriptParser::FunctionNode *_find_extension_in_class_tree(const GDScriptParser::ClassNode *p_class, const StringName &p_target_key, const StringName &p_function, const String &p_self_path) {
+	if (!p_class) {
+		return nullptr;
+	}
+	for (int i = 0; i < p_class->static_functions.size(); i++) {
+		const GDScriptParser::FunctionNode *fn = p_class->static_functions[i];
+		if (fn->is_extension && fn->extension_method_name == p_function && fn->extension_target_name == p_target_key) {
+			return fn;
+		}
+	}
+	for (int i = 0; i < p_class->subclasses.size(); i++) {
+		const GDScriptParser::FunctionNode *sub = _find_extension_in_class_tree(p_class->subclasses[i], p_target_key, p_function, p_self_path);
+		if (sub) {
+			return sub;
+		}
+	}
+	return nullptr;
+}
+
+bool GDScriptParser::_find_extension_signature(const DataType &p_base_type, const StringName &p_function, DataType &r_return_type, List<DataType> &r_arg_types, int &r_default_arg_count, List<StringName> *r_arg_names) const {
+	if (!p_base_type.has_type || p_base_type.is_meta_type) {
+		return false;
+	}
+
+	Vector<StringName> candidate_keys;
+	DataType cur = p_base_type;
+	while (cur.has_type) {
+		if (cur.kind == DataType::BUILTIN) {
+			if (cur.builtin_type != Variant::NIL) {
+				candidate_keys.push_back(Variant::get_type_name(cur.builtin_type));
+			}
+			break;
+		} else if (cur.kind == DataType::CLASS) {
+			candidate_keys.push_back(_get_extension_target_key(cur));
+			cur = cur.class_type ? cur.class_type->base_type : DataType();
+		} else if (cur.kind == DataType::GDSCRIPT || cur.kind == DataType::SCRIPT) {
+			StringName k = _get_extension_target_key(cur);
+			if (k != StringName()) {
+				candidate_keys.push_back(k);
+			}
+			Ref<Script> base_scr = cur.script_type.is_valid() ? cur.script_type->get_base_script() : Ref<Script>();
+			if (base_scr.is_valid()) {
+				cur.script_type = base_scr;
+				cur.kind = Object::cast_to<GDScript>(base_scr.ptr()) ? DataType::GDSCRIPT : DataType::SCRIPT;
+			} else if (cur.script_type.is_valid() && cur.script_type->get_instance_base_type() != StringName()) {
+				cur.kind = DataType::NATIVE;
+				cur.native_type = cur.script_type->get_instance_base_type();
+			} else {
+				break;
+			}
+		} else if (cur.kind == DataType::NATIVE) {
+			StringName native = cur.native_type;
+			if (!ClassDB::class_exists(native)) {
+				native = "_" + String(native);
+			}
+			while (native != StringName() && ClassDB::class_exists(native)) {
+				String ns = native;
+				candidate_keys.push_back(ns.begins_with("_") ? StringName(ns.substr(1)) : native);
+				native = ClassDB::get_parent_class(native);
+			}
+			break;
+		} else {
+			break;
+		}
+	}
+	candidate_keys.push_back("Variant");
+
+	const ClassNode *root_class = head && head->type == Node::TYPE_CLASS ? static_cast<const ClassNode *>(head) : current_class;
+	for (int k = 0; k < candidate_keys.size(); k++) {
+		const StringName &key = candidate_keys[k];
+		if (key == StringName()) {
+			continue;
+		}
+		const FunctionNode *ast_fn = _find_extension_in_class_tree(root_class, key, p_function, self_path);
+		if (ast_fn) {
+			r_return_type = ast_fn->get_datatype();
+			r_default_arg_count = ast_fn->default_values.size();
+			for (int i = 1; i < ast_fn->argument_types.size(); i++) {
+				r_arg_types.push_back(ast_fn->argument_types[i]);
+				if (r_arg_names && i < ast_fn->arguments.size()) {
+					r_arg_names->push_back(ast_fn->arguments[i]);
+				}
+			}
+			return true;
+		}
+		GDScriptFunction *ext_fn = GDScriptLanguage::get_singleton()->find_extension(key, p_function);
+		if (ext_fn) {
+			r_return_type = _type_from_gdtype(ext_fn->get_return_type());
+			r_default_arg_count = ext_fn->get_default_argument_count();
+			for (int i = 1; i < ext_fn->get_argument_count(); i++) {
+				r_arg_types.push_back(_type_from_gdtype(ext_fn->get_argument_type(i)));
+				if (r_arg_names) {
+					r_arg_names->push_back(ext_fn->get_argument_name(i));
+				}
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+bool GDScriptParser::_get_function_signature(DataType &p_base_type, const StringName &p_function, DataType &r_return_type, List<DataType> &r_arg_types, int &r_default_arg_count, bool &r_static, bool &r_vararg, List<StringName> *r_arg_names) const {
 	r_static = false;
 	r_default_arg_count = 0;
 
@@ -7458,6 +8379,9 @@ bool GDScriptParser::_get_function_signature(DataType &p_base_type, const String
 		r_return_type = callee->get_datatype();
 		for (int i = 0; i < callee->argument_types.size(); i++) {
 			r_arg_types.push_back(callee->argument_types[i]);
+			if (r_arg_names && i < callee->arguments.size()) {
+				r_arg_names->push_back(callee->arguments[i]);
+			}
 		}
 		r_default_arg_count = callee->default_values.size();
 		return true;
@@ -7491,6 +8415,9 @@ bool GDScriptParser::_get_function_signature(DataType &p_base_type, const String
 			r_return_type = _type_from_gdtype(f->get_return_type());
 			for (int i = 0; i < f->get_argument_count(); i++) {
 				r_arg_types.push_back(_type_from_gdtype(f->get_argument_type(i)));
+				if (r_arg_names) {
+					r_arg_names->push_back(f->get_argument_name(i));
+				}
 			}
 			return true;
 		}
@@ -7507,6 +8434,9 @@ bool GDScriptParser::_get_function_signature(DataType &p_base_type, const String
 			r_default_arg_count = mi.default_arguments.size();
 			for (List<PropertyInfo>::Element *E = mi.arguments.front(); E; E = E->next()) {
 				r_arg_types.push_back(_type_from_property(E->get()));
+				if (r_arg_names) {
+					r_arg_names->push_back(E->get().name);
+				}
 			}
 			return true;
 		}
@@ -7533,6 +8463,23 @@ bool GDScriptParser::_get_function_signature(DataType &p_base_type, const String
 	MethodBind *method = ClassDB::get_method(native, p_function);
 
 	if (!method) {
+		if (p_function == "_change_notify") {
+			r_return_type.has_type = true;
+			r_return_type.kind = DataType::BUILTIN;
+			r_return_type.builtin_type = Variant::NIL;
+			DataType str_type;
+			str_type.has_type = true;
+			str_type.kind = DataType::BUILTIN;
+			str_type.builtin_type = Variant::STRING;
+			r_arg_types.push_back(str_type);
+			if (r_arg_names) {
+				r_arg_names->push_back("property");
+			}
+			r_default_arg_count = 1;
+			r_static = false;
+			r_vararg = false;
+			return true;
+		}
 		// Try virtual methods
 		List<MethodInfo> virtuals;
 		ClassDB::get_virtual_methods(native, &virtuals);
@@ -7543,6 +8490,9 @@ bool GDScriptParser::_get_function_signature(DataType &p_base_type, const String
 				r_default_arg_count = mi.default_arguments.size();
 				for (const List<PropertyInfo>::Element *pi = mi.arguments.front(); pi; pi = pi->next()) {
 					r_arg_types.push_back(_type_from_property(pi->get()));
+					if (r_arg_names) {
+						r_arg_names->push_back(pi->get().name);
+					}
 				}
 				r_return_type = _type_from_property(mi.return_val, false);
 				r_vararg = mi.flags & METHOD_FLAG_VARARG;
@@ -7566,6 +8516,9 @@ bool GDScriptParser::_get_function_signature(DataType &p_base_type, const String
 						r_default_arg_count = mi.default_arguments.size();
 						for (const List<PropertyInfo>::Element *pi = mi.arguments.front(); pi; pi = pi->next()) {
 							r_arg_types.push_back(_type_from_property(pi->get()));
+							if (r_arg_names) {
+								r_arg_names->push_back(pi->get().name);
+							}
 						}
 						r_return_type = _type_from_property(mi.return_val, false);
 						r_static = true;
@@ -7588,8 +8541,16 @@ bool GDScriptParser::_get_function_signature(DataType &p_base_type, const String
 	}
 	r_vararg = method->is_vararg();
 
+#ifdef DEBUG_METHODS_ENABLED
+	Vector<StringName> mb_names = method->get_argument_names();
+#endif
 	for (int i = 0; i < method->get_argument_count(); i++) {
 		r_arg_types.push_back(_type_from_property(method->get_argument_info(i)));
+		if (r_arg_names) {
+#ifdef DEBUG_METHODS_ENABLED
+			r_arg_names->push_back(i < mb_names.size() ? mb_names[i] : StringName());
+#endif
+		}
 	}
 	return true;
 }
@@ -7602,6 +8563,7 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 
 	DataType return_type;
 	List<DataType> arg_types;
+	List<StringName> arg_names;
 	int default_args_count = 0;
 	String callee_name;
 	bool is_vararg = false;
@@ -7611,6 +8573,10 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 
 	switch (p_call->arguments[0]->type) {
 		case GDScriptParser::Node::TYPE_TYPE: {
+			if (!p_call->named_arg_names.empty()) {
+				_set_error("Named arguments are not supported for built-in type constructors.", p_call->line);
+				return DataType();
+			}
 			// Built-in constructor, special case
 			TypeNode *tn = static_cast<TypeNode *>(p_call->arguments[0]);
 
@@ -7725,6 +8691,84 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 			// Check each argument type
 			for (List<PropertyInfo>::Element *E = mi.arguments.front(); E; E = E->next()) {
 				arg_types.push_back(_type_from_property(E->get()));
+				arg_names.push_back(E->get().name);
+			}
+
+			// Reorder named arguments for built-in functions at compile time
+			if (!p_call->named_arg_names.empty()) {
+				if (is_vararg) {
+					_set_error("Named arguments are not supported for vararg built-in function \"" + callee_name + "()\".", p_call->line);
+					return DataType();
+				}
+				OperatorNode *mut_call = const_cast<OperatorNode *>(p_call);
+				int total_params = mi.arguments.size();
+				int named_argc = mut_call->named_arg_names.size();
+				int call_argc = mut_call->arguments.size() - 1;
+				int pos_argc = call_argc - named_argc;
+				if (call_argc > total_params) {
+					_set_error("Too many arguments for \"" + callee_name + "()\" call. Expected at most " + itos(total_params) + ".", p_call->line);
+					return DataType();
+				}
+
+				Vector<Node *> reordered;
+				reordered.resize(total_params);
+				for (int i = 0; i < total_params; i++) {
+					reordered.write[i] = nullptr;
+				}
+				for (int i = 0; i < pos_argc; i++) {
+					reordered.write[i] = mut_call->arguments[1 + i];
+				}
+				for (int j = 0; j < named_argc; j++) {
+					StringName nname = mut_call->named_arg_names[j];
+					int idx = -1;
+					int k = 0;
+					for (List<StringName>::Element *A = arg_names.front(); A; A = A->next(), k++) {
+						if (A->get() == nname) {
+							idx = k;
+							break;
+						}
+					}
+					if (idx == -1) {
+						_set_error("Unknown named argument \"" + String(nname) + "\" for \"" + callee_name + "()\".", p_call->line);
+						return DataType();
+					}
+					if (reordered[idx] != nullptr) {
+						_set_error("Argument \"" + String(nname) + "\" specified multiple times for \"" + callee_name + "()\".", p_call->line);
+						return DataType();
+					}
+					reordered.write[idx] = mut_call->arguments[1 + pos_argc + j];
+				}
+
+				int req_count = total_params - default_args_count;
+				int last_used = -1;
+				for (int i = 0; i < total_params; i++) {
+					if (reordered[i] != nullptr) {
+						last_used = i;
+					} else if (i < req_count) {
+						_set_error("Missing required argument \"" + String(arg_names[i]) + "\" for \"" + callee_name + "()\".", p_call->line);
+						return DataType();
+					}
+				}
+				for (int i = req_count; i <= last_used; i++) {
+					if (reordered[i] == nullptr) {
+						ConstantNode *cn = alloc_node<ConstantNode>();
+						cn->value = mi.default_arguments[i - req_count];
+						cn->datatype = _type_from_variant(cn->value);
+						cn->line = p_call->line;
+						reordered.write[i] = cn;
+					}
+				}
+
+				Node *fn_node = mut_call->arguments[0];
+				mut_call->arguments.clear();
+				mut_call->arguments.push_back(fn_node);
+				for (int i = 0; i <= last_used; i++) {
+					mut_call->arguments.push_back(reordered[i]);
+				}
+				mut_call->named_arg_names.clear();
+#ifdef DEBUG_ENABLED
+				arg_count = mut_call->arguments.size() - 1;
+#endif
 			}
 		} break;
 		default: {
@@ -7758,6 +8802,11 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 				base_type = _reduce_node_type(p_call->arguments[0]);
 			}
 
+			if (p_call->op == OperatorNode::OP_CALL && check_types && !for_completion && base_type.has_type && base_type.is_nullable) {
+				_set_error("Cannot call method \"" + callee_name + "()\" on nullable type \"" + base_type.to_string() + "\". Check for null or use '?.' instead.", p_call->line);
+				return DataType();
+			}
+
 			if (!base_type.has_type || (base_type.kind == DataType::BUILTIN && base_type.builtin_type == Variant::NIL)) {
 				_mark_line_as_unsafe(p_call->line);
 				return DataType();
@@ -7767,11 +8816,17 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 				Variant::CallError err;
 				Variant tmp = Variant::construct(base_type.builtin_type, nullptr, 0, err);
 
-				if (check_types) {
-					if (!tmp.has_method(callee_name)) {
+				if (!tmp.has_method(callee_name)) {
+					if (_find_extension_signature(base_type, callee_name, return_type, arg_types, default_args_count, &arg_names)) {
+						break;
+					}
+					if (check_types) {
 						_set_error("The method \"" + callee_name + "\" isn't declared on base \"" + base_type.to_string() + "\".", p_call->line);
 						return DataType();
 					}
+				}
+
+				if (check_types) {
 
 					default_args_count = Variant::get_method_default_arguments(base_type.builtin_type, callee_name).size();
 					const Vector<Variant::Type> &var_arg_types = Variant::get_method_argument_types(base_type.builtin_type, callee_name);
@@ -7784,6 +8839,20 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 							argtype.builtin_type = var_arg_types[i];
 						}
 						arg_types.push_back(argtype);
+					}
+				}
+
+				if (!p_call->named_arg_names.empty()) {
+					List<MethodInfo> methods;
+					tmp.get_method_list(&methods);
+					for (List<MethodInfo>::Element *E = methods.front(); E; E = E->next()) {
+						if (E->get().name == callee_name) {
+							is_vararg = E->get().flags & METHOD_FLAG_VARARG;
+							for (List<PropertyInfo>::Element *A = E->get().arguments.front(); A; A = A->next()) {
+								arg_names.push_back(A->get().name);
+							}
+							break;
+						}
 					}
 				}
 
@@ -7812,7 +8881,7 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 				base_type.is_meta_type = false;
 
 				valid = _get_function_signature(base_type, callee_name, return_type, arg_types,
-						default_args_count, is_static, is_vararg);
+						default_args_count, is_static, is_vararg, &arg_names);
 
 				return_type = original_type;
 				return_type.is_meta_type = false;
@@ -7831,8 +8900,17 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 			if (!valid) {
 				base_type = original_type;
 				return_type = DataType();
+				arg_names.clear();
 				valid = _get_function_signature(base_type, callee_name, return_type, arg_types,
-						default_args_count, is_static, is_vararg);
+						default_args_count, is_static, is_vararg, &arg_names);
+			}
+
+			if (!valid) {
+				if (_find_extension_signature(original_type, callee_name, return_type, arg_types, default_args_count, &arg_names)) {
+					valid = true;
+					is_static = true;
+					is_vararg = false;
+				}
 			}
 
 			if (!valid) {
@@ -7897,34 +8975,124 @@ GDScriptParser::DataType GDScriptParser::_reduce_function_call_type(const Operat
 	}
 
 	int arg_diff = p_call->arguments.size() - arg_count;
-	for (int i = arg_diff; i < p_call->arguments.size(); i++) {
-		DataType par_type = _reduce_node_type(p_call->arguments[i]);
-
-		if ((i - arg_diff) >= arg_types.size()) {
-			continue;
+	if (!p_call->named_arg_names.empty()) {
+		if (is_vararg) {
+			_set_error("Named arguments are not supported for vararg function \"" + callee_name + "()\".", p_call->line);
+			return DataType();
 		}
-
-		DataType arg_type = arg_types[i - arg_diff];
-
-		if (!par_type.has_type) {
-			_mark_line_as_unsafe(p_call->line);
-			if (par_type.may_yield && p_call->arguments[i]->type == Node::TYPE_OPERATOR) {
-				_add_warning(GDScriptWarning::FUNCTION_MAY_YIELD, p_call->line, _find_function_name(static_cast<OperatorNode *>(p_call->arguments[i])));
+		int named_argc = p_call->named_arg_names.size();
+		int pos_argc = arg_count - named_argc;
+		if (arg_names.size() == arg_types.size()) {
+			Vector<bool> seen;
+			seen.resize(arg_types.size());
+			for (int i = 0; i < seen.size(); i++) {
+				seen.write[i] = i < pos_argc;
 			}
-		} else if (!_is_type_compatible(arg_types[i - arg_diff], par_type, true)) {
-			// Supertypes are acceptable for dynamic compliance
-			if (!_is_type_compatible(par_type, arg_types[i - arg_diff])) {
-				_set_error("At \"" + callee_name + "()\" call, argument " + itos(i - arg_diff + 1) + ". The passed argument's type (" +
-								par_type.to_string() + ") doesn't match the function's expected argument type (" +
-								arg_types[i - arg_diff].to_string() + ").",
-						p_call->line);
-				return DataType();
-			} else {
-				_mark_line_as_unsafe(p_call->line);
+
+			for (int i = 0; i < pos_argc; i++) {
+				DataType par_type = _reduce_node_type(p_call->arguments[arg_diff + i]);
+				if (i >= arg_types.size()) {
+					continue;
+				}
+				DataType arg_type = arg_types[i];
+				if (!par_type.has_type) {
+					_mark_line_as_unsafe(p_call->line);
+				} else if (!_is_type_compatible(arg_type, par_type, true)) {
+					if (!_is_type_compatible(par_type, arg_type)) {
+						_set_error("At \"" + callee_name + "()\" call, argument " + itos(i + 1) + ". The passed argument's type (" +
+										par_type.to_string() + ") doesn't match the function's expected argument type (" +
+										arg_type.to_string() + ").",
+								p_call->line);
+						return DataType();
+					} else {
+						_mark_line_as_unsafe(p_call->line);
+					}
+				} else if (arg_type.kind == DataType::BUILTIN && arg_type.builtin_type == Variant::INT && par_type.kind == DataType::BUILTIN && par_type.builtin_type == Variant::REAL) {
+					_add_warning(GDScriptWarning::NARROWING_CONVERSION, p_call->line, callee_name);
+				}
+			}
+
+			for (int j = 0; j < named_argc; j++) {
+				StringName nname = p_call->named_arg_names[j];
+				int idx = -1;
+				int k = 0;
+				for (List<StringName>::Element *A = arg_names.front(); A; A = A->next(), k++) {
+					if (A->get() == nname) {
+						idx = k;
+						break;
+					}
+				}
+				if (idx == -1) {
+					_set_error("Unknown named argument \"" + String(nname) + "\" in call to \"" + callee_name + "()\".", p_call->line);
+					return DataType();
+				}
+				if (seen[idx]) {
+					_set_error("Argument \"" + String(nname) + "\" specified multiple times in call to \"" + callee_name + "()\".", p_call->line);
+					return DataType();
+				}
+				seen.write[idx] = true;
+
+				DataType par_type = _reduce_node_type(p_call->arguments[arg_diff + pos_argc + j]);
+				DataType arg_type = arg_types[idx];
+				if (!par_type.has_type) {
+					_mark_line_as_unsafe(p_call->line);
+				} else if (!_is_type_compatible(arg_type, par_type, true)) {
+					if (!_is_type_compatible(par_type, arg_type)) {
+						_set_error("At \"" + callee_name + "()\" call, argument \"" + String(nname) + "\". The passed argument's type (" +
+										par_type.to_string() + ") doesn't match the function's expected argument type (" +
+										arg_type.to_string() + ").",
+								p_call->line);
+						return DataType();
+					} else {
+						_mark_line_as_unsafe(p_call->line);
+					}
+				} else if (arg_type.kind == DataType::BUILTIN && arg_type.builtin_type == Variant::INT && par_type.kind == DataType::BUILTIN && par_type.builtin_type == Variant::REAL) {
+					_add_warning(GDScriptWarning::NARROWING_CONVERSION, p_call->line, callee_name);
+				}
+			}
+
+			int req_count = arg_types.size() - default_args_count;
+			for (int i = 0; i < req_count; i++) {
+				if (!seen[i]) {
+					_set_error("Missing required argument \"" + String(arg_names[i]) + "\" in call to \"" + callee_name + "()\".", p_call->line);
+					return DataType();
+				}
 			}
 		} else {
-			if (arg_type.kind == DataType::BUILTIN && arg_type.builtin_type == Variant::INT && par_type.kind == DataType::BUILTIN && par_type.builtin_type == Variant::REAL) {
-				_add_warning(GDScriptWarning::NARROWING_CONVERSION, p_call->line, callee_name);
+			for (int i = arg_diff; i < p_call->arguments.size(); i++) {
+				_reduce_node_type(p_call->arguments[i]);
+			}
+		}
+	} else {
+		for (int i = arg_diff; i < p_call->arguments.size(); i++) {
+			DataType par_type = _reduce_node_type(p_call->arguments[i]);
+
+			if ((i - arg_diff) >= arg_types.size()) {
+				continue;
+			}
+
+			DataType arg_type = arg_types[i - arg_diff];
+
+			if (!par_type.has_type) {
+				_mark_line_as_unsafe(p_call->line);
+				if (par_type.may_yield && p_call->arguments[i]->type == Node::TYPE_OPERATOR) {
+					_add_warning(GDScriptWarning::FUNCTION_MAY_YIELD, p_call->line, _find_function_name(static_cast<OperatorNode *>(p_call->arguments[i])));
+				}
+			} else if (!_is_type_compatible(arg_types[i - arg_diff], par_type, true)) {
+				// Supertypes are acceptable for dynamic compliance
+				if (!_is_type_compatible(par_type, arg_types[i - arg_diff])) {
+					_set_error("At \"" + callee_name + "()\" call, argument " + itos(i - arg_diff + 1) + ". The passed argument's type (" +
+									par_type.to_string() + ") doesn't match the function's expected argument type (" +
+									arg_types[i - arg_diff].to_string() + ").",
+							p_call->line);
+					return DataType();
+				} else {
+					_mark_line_as_unsafe(p_call->line);
+				}
+			} else {
+				if (arg_type.kind == DataType::BUILTIN && arg_type.builtin_type == Variant::INT && par_type.kind == DataType::BUILTIN && par_type.builtin_type == Variant::REAL) {
+					_add_warning(GDScriptWarning::NARROWING_CONVERSION, p_call->line, callee_name);
+				}
 			}
 		}
 	}
@@ -8029,7 +9197,7 @@ bool GDScriptParser::_get_member_type(const DataType &p_base_type, const StringN
 		}
 	}
 
-#define IS_USAGE_MEMBER(m_usage) (!(m_usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY)))
+#define IS_USAGE_MEMBER(m_usage) (!(m_usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_BUTTON)))
 
 	// Check other script types
 	while (scr.is_valid()) {
@@ -8355,7 +9523,7 @@ void GDScriptParser::_check_class_level_types(ClassNode *p_class) {
 	for (int i = 0; i < p_class->variables.size(); i++) {
 		ClassNode::Member &v = p_class->variables.write[i];
 
-		if (v._export.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY)) {
+		if (v._export.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_BUTTON)) {
 			continue;
 		}
 
@@ -8565,6 +9733,13 @@ void GDScriptParser::_check_class_level_types(ClassNode *p_class) {
 
 void GDScriptParser::_check_function_types(FunctionNode *p_function) {
 	p_function->return_type = _resolve_type(p_function->return_type, p_function->line);
+	if (p_function->is_extension) {
+		p_function->extension_target_type = _resolve_type(p_function->extension_target_type, p_function->line);
+		p_function->extension_target_name = _get_extension_target_key(p_function->extension_target_type);
+		if (!p_function->argument_types.empty()) {
+			p_function->argument_types.write[0] = p_function->extension_target_type;
+		}
+	}
 
 	// Arguments
 	int defaults_ofs = p_function->arguments.size() - p_function->default_values.size();
@@ -8612,7 +9787,7 @@ void GDScriptParser::_check_function_types(FunctionNode *p_function) {
 #endif // DEBUG_ENABLED
 	}
 
-	if (!(p_function->name == "_init")) {
+	if (!p_function->is_extension && !(p_function->name == "_init")) {
 		// Signature for the initializer may vary
 #ifdef DEBUG_ENABLED
 		DataType return_type;
@@ -8663,7 +9838,7 @@ void GDScriptParser::_check_function_types(FunctionNode *p_function) {
 			}
 		}
 #endif // DEBUG_ENABLED
-	} else {
+	} else if (p_function->name == "_init") {
 		if (p_function->return_type.has_type && (p_function->return_type.kind != DataType::BUILTIN || p_function->return_type.builtin_type != Variant::NIL)) {
 			_set_error("The constructor can't return a value.", p_function->line);
 			return;
@@ -8714,7 +9889,7 @@ void GDScriptParser::_check_class_blocks_types(ClassNode *p_class) {
 #ifdef DEBUG_ENABLED
 	// Warnings
 	for (int i = 0; i < p_class->variables.size(); i++) {
-		if (p_class->variables[i]._export.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY)) {
+		if (p_class->variables[i]._export.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_BUTTON)) {
 			continue;
 		}
 		if (p_class->variables[i].usages == 0) {
@@ -8759,7 +9934,64 @@ static String _find_function_name(const GDScriptParser::OperatorNode *p_call) {
 }
 #endif // DEBUG_ENABLED
 
+static void _collect_narrowed_non_null(const GDScriptParser::Node *p_cond, Set<StringName> &r_out) {
+	if (!p_cond) {
+		return;
+	}
+	if (p_cond->type == GDScriptParser::Node::TYPE_IDENTIFIER) {
+		r_out.insert(static_cast<const GDScriptParser::IdentifierNode *>(p_cond)->name);
+		return;
+	}
+	if (p_cond->type != GDScriptParser::Node::TYPE_OPERATOR) {
+		return;
+	}
+	const GDScriptParser::OperatorNode *op = static_cast<const GDScriptParser::OperatorNode *>(p_cond);
+	if (op->op == GDScriptParser::OperatorNode::OP_AND && op->arguments.size() == 2) {
+		_collect_narrowed_non_null(op->arguments[0], r_out);
+		_collect_narrowed_non_null(op->arguments[1], r_out);
+	} else if (op->op == GDScriptParser::OperatorNode::OP_NOT_EQUAL && op->arguments.size() == 2) {
+		const GDScriptParser::Node *a = op->arguments[0];
+		const GDScriptParser::Node *b = op->arguments[1];
+		if (a->type == GDScriptParser::Node::TYPE_IDENTIFIER && b->type == GDScriptParser::Node::TYPE_CONSTANT && static_cast<const GDScriptParser::ConstantNode *>(b)->value.get_type() == Variant::NIL) {
+			r_out.insert(static_cast<const GDScriptParser::IdentifierNode *>(a)->name);
+		} else if (b->type == GDScriptParser::Node::TYPE_IDENTIFIER && a->type == GDScriptParser::Node::TYPE_CONSTANT && static_cast<const GDScriptParser::ConstantNode *>(a)->value.get_type() == Variant::NIL) {
+			r_out.insert(static_cast<const GDScriptParser::IdentifierNode *>(b)->name);
+		}
+	} else if (op->op == GDScriptParser::OperatorNode::OP_CALL && op->arguments.size() == 2) {
+		if (op->arguments[0]->type == GDScriptParser::Node::TYPE_BUILT_IN_FUNCTION) {
+			GDScriptFunctions::Function fn = static_cast<const GDScriptParser::BuiltInFunctionNode *>(op->arguments[0])->function;
+			if (String(GDScriptFunctions::get_func_name(fn)) == "is_instance_valid" && op->arguments[1]->type == GDScriptParser::Node::TYPE_IDENTIFIER) {
+				r_out.insert(static_cast<const GDScriptParser::IdentifierNode *>(op->arguments[1])->name);
+			}
+		}
+	}
+}
+
 void GDScriptParser::_check_block_types(BlockNode *p_block) {
+	Set<StringName> added_narrowed;
+	if (p_block->if_condition) {
+		Set<StringName> cond_narrowed;
+		_collect_narrowed_non_null(p_block->if_condition, cond_narrowed);
+		for (Set<StringName>::Element *E = cond_narrowed.front(); E; E = E->next()) {
+			if (!narrowed_non_null.has(E->get())) {
+				narrowed_non_null.insert(E->get());
+				added_narrowed.insert(E->get());
+			}
+		}
+	}
+	struct NarrowRestore {
+		Set<StringName> &active;
+		Set<StringName> &added;
+		NarrowRestore(Set<StringName> &p_active, Set<StringName> &p_added) :
+				active(p_active),
+				added(p_added) {}
+		~NarrowRestore() {
+			for (Set<StringName>::Element *E = added.front(); E; E = E->next()) {
+				active.erase(E->get());
+			}
+		}
+	} _narrow_restore(narrowed_non_null, added_narrowed);
+
 	Node *last_var_assign = nullptr;
 
 	// Check each statement
@@ -8872,7 +10104,8 @@ void GDScriptParser::_check_block_types(BlockNode *p_block) {
 					case OperatorNode::OP_ASSIGN_SHIFT_RIGHT:
 					case OperatorNode::OP_ASSIGN_BIT_AND:
 					case OperatorNode::OP_ASSIGN_BIT_OR:
-					case OperatorNode::OP_ASSIGN_BIT_XOR: {
+					case OperatorNode::OP_ASSIGN_BIT_XOR:
+					case OperatorNode::OP_ASSIGN_NULL_COALESCE: {
 						if (op->arguments.size() < 2) {
 							_set_error("Parser bug: operation without enough arguments.", op->line, op->column);
 							return;
@@ -8881,6 +10114,13 @@ void GDScriptParser::_check_block_types(BlockNode *p_block) {
 						if (op->arguments[1] == last_var_assign) {
 							// Assignment was already checked
 							break;
+						}
+						if (op->arguments[0]->type == Node::TYPE_IDENTIFIER) {
+							StringName assigned_name = static_cast<IdentifierNode *>(op->arguments[0])->name;
+							if (narrowed_non_null.has(assigned_name)) {
+								narrowed_non_null.erase(assigned_name);
+								added_narrowed.erase(assigned_name);
+							}
 						}
 
 						_mark_line_as_safe(op->line);
@@ -8904,7 +10144,9 @@ void GDScriptParser::_check_block_types(BlockNode *p_block) {
 						}
 
 						DataType rh_type;
-						if (op->op != OperatorNode::OP_ASSIGN) {
+						if (op->op == OperatorNode::OP_ASSIGN_NULL_COALESCE) {
+							rh_type = _reduce_node_type(op->arguments[1]);
+						} else if (op->op != OperatorNode::OP_ASSIGN) {
 							// Validate operation
 							DataType arg_type = _reduce_node_type(op->arguments[1]);
 							if (!arg_type.has_type) {
@@ -8990,6 +10232,7 @@ void GDScriptParser::_check_block_types(BlockNode *p_block) {
 						op->datatype.has_type = type_match;
 					} break;
 					case OperatorNode::OP_CALL:
+					case OperatorNode::OP_SAFE_CALL:
 					case OperatorNode::OP_PARENT_CALL: {
 						_mark_line_as_safe(op->line);
 						DataType func_type = _reduce_function_call_type(op);
@@ -9383,6 +10626,7 @@ void GDScriptParser::clear() {
 	error_column = 0;
 	pending_newline = -1;
 	parenthesis = 0;
+	narrowed_non_null.clear();
 	current_export.type = Variant::NIL;
 	check_types = true;
 	dependencies_only = false;

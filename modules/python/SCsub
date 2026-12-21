@@ -1,0 +1,121 @@
+#!/usr/bin/env python
+
+import os
+import shlex
+import subprocess
+import sys
+import sysconfig
+
+Import("env")
+Import("env_modules")
+
+env_python = env_modules.Clone()
+
+
+def _run_capture(cmd):
+    try:
+        out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL)
+        return out.decode("utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+
+
+def _configure_python_linux(target_env, link_env):
+    # Allow explicit user overrides via environment or SCons CLI
+    inc_override = ARGUMENTS.get("python_include", os.environ.get("PYTHON_INCLUDE", ""))
+    lib_override = ARGUMENTS.get("python_lib", os.environ.get("PYTHON_LIB", ""))
+    libpath_override = ARGUMENTS.get("python_libpath", os.environ.get("PYTHON_LIBPATH", ""))
+
+    if inc_override and lib_override:
+        target_env.Append(CPPPATH=inc_override.split(os.pathsep))
+        if libpath_override:
+            link_env.Append(LIBPATH=libpath_override.split(os.pathsep))
+        link_env.Append(LIBS=lib_override.split(","))
+        return
+
+    # 1. Try pkg-config
+    cflags = _run_capture(["pkg-config", "--cflags", "python-3.12-embed"])
+    libs = _run_capture(["pkg-config", "--libs", "python-3.12-embed"])
+    if cflags and libs:
+        target_env.MergeFlags(cflags)
+        link_env.MergeFlags(libs)
+        return
+
+    # 2. Try python3.12-config
+    includes = _run_capture(["python3.12-config", "--includes"])
+    ldflags = _run_capture(["python3.12-config", "--embed", "--ldflags"])
+    if includes and ldflags:
+        target_env.MergeFlags(includes)
+        link_env.MergeFlags(ldflags)
+        return
+
+    # 3. Fallback: query python3.12 interpreter sysconfig
+    py_exe = "python3.12"
+    if sys.version_info[:2] == (3, 12):
+        py_exe = sys.executable
+
+    inc = _run_capture([py_exe, "-c", "import sysconfig; print(sysconfig.get_path('include'))"])
+    libdir = _run_capture([py_exe, "-c", "import sysconfig; print(sysconfig.get_config_var('LIBDIR') or '')"])
+    ldlibrary = _run_capture([py_exe, "-c", "import sysconfig; print(sysconfig.get_config_var('LDLIBRARY') or '')"])
+
+    if inc:
+        target_env.Append(CPPPATH=[inc])
+    if libdir:
+        link_env.Append(LIBPATH=[libdir])
+    if ldlibrary:
+        # Strip lib prefix and .so/.a suffix if present
+        name = ldlibrary
+        if name.startswith("lib"):
+            name = name[3:]
+        for ext in (".so", ".a"):
+            if name.endswith(ext):
+                name = name[: -len(ext)]
+                break
+        link_env.Append(LIBS=[name])
+    else:
+        link_env.Append(LIBS=["python3.12"])
+
+
+def _configure_python_windows(target_env, link_env):
+    inc_override = ARGUMENTS.get("python_include", os.environ.get("PYTHON_INCLUDE", ""))
+    lib_override = ARGUMENTS.get("python_lib", os.environ.get("PYTHON_LIB", ""))
+    libpath_override = ARGUMENTS.get("python_libpath", os.environ.get("PYTHON_LIBPATH", ""))
+
+    if inc_override and lib_override:
+        target_env.Append(CPPPATH=inc_override.split(os.pathsep))
+        if libpath_override:
+            link_env.Append(LIBPATH=libpath_override.split(os.pathsep))
+        link_env.Append(LIBS=lib_override.split(","))
+        return
+
+    py_dir = ARGUMENTS.get("python_dir", os.environ.get("PYTHON_DIR", ""))
+    if not py_dir:
+        # Try Windows Python Launcher (`py -3.12`) or running Python 3.12
+        if sys.version_info[:2] == (3, 12):
+            py_dir = sys.base_prefix
+        else:
+            py_dir = _run_capture(["py", "-3.12", "-c", "import sys; print(sys.base_prefix)"])
+            if not py_dir:
+                py_dir = _run_capture(["python", "-c", "import sys; print(sys.base_prefix if sys.version_info[:2]==(3,12) else '')"])
+
+    if not py_dir or not os.path.isdir(py_dir):
+        print("ERROR [modules/python]: Could not locate Python 3.12 on Windows. Pass python_dir=C:\\Path\\To\\Python312.")
+        Exit(255)
+
+    inc_dir = os.path.join(py_dir, "include")
+    libs_dir = os.path.join(py_dir, "libs")
+
+    target_env.Append(CPPPATH=[inc_dir])
+    link_env.Append(LIBPATH=[libs_dir])
+    link_env.Append(LIBS=["python312"])
+
+
+if env["platform"] == "windows":
+    _configure_python_windows(env_python, env)
+else:
+    _configure_python_linux(env_python, env)
+
+env_python.add_source_files(env.modules_sources, "*.cpp")
+
+if env["tools"]:
+    env_python.add_source_files(env.modules_sources, "./editor/*.cpp")

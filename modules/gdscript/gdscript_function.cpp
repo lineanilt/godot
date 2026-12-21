@@ -209,16 +209,21 @@ String GDScriptFunction::_get_call_error(const Variant::CallError &p_err, const 
 		&&OPCODE_CONSTRUCT_DICTIONARY,        \
 		&&OPCODE_CALL,                        \
 		&&OPCODE_CALL_RETURN,                 \
+		&&OPCODE_CALL_NAMED,                  \
+		&&OPCODE_CALL_NAMED_RETURN,           \
 		&&OPCODE_CALL_BUILT_IN,               \
 		&&OPCODE_CALL_SELF,                   \
 		&&OPCODE_CALL_SELF_BASE,              \
+		&&OPCODE_CALL_SELF_BASE_NAMED,        \
 		&&OPCODE_YIELD,                       \
 		&&OPCODE_YIELD_SIGNAL,                \
 		&&OPCODE_YIELD_RESUME,                \
 		&&OPCODE_JUMP,                        \
 		&&OPCODE_JUMP_IF,                     \
 		&&OPCODE_JUMP_IF_NOT,                 \
+		&&OPCODE_JUMP_IF_INVALID,             \
 		&&OPCODE_JUMP_TO_DEF_ARGUMENT,        \
+		&&OPCODE_NEXT_DEF_ARGUMENT,           \
 		&&OPCODE_RETURN,                      \
 		&&OPCODE_ITERATE_BEGIN,               \
 		&&OPCODE_ITERATE,                     \
@@ -251,7 +256,275 @@ String GDScriptFunction::_get_call_error(const Variant::CallError &p_err, const 
 #define OPCODE_OUT break
 #endif
 
-Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Variant::CallError &r_err, CallState *p_state) {
+static Variant _call_variant_named(Variant *p_base, const StringName &p_method, const Variant **p_pos_args, int p_pos_argc, const StringName *p_named_names, const Variant **p_named_args, int p_named_argc, Variant::CallError &r_err, String &r_err_text) {
+	if (p_base->get_type() == Variant::OBJECT) {
+		if (p_base->is_invalid_object()) {
+			r_err.error = Variant::CallError::CALL_ERROR_INSTANCE_IS_NULL;
+			return Variant();
+		}
+		Object *obj = p_base->operator Object *();
+		if (!obj) {
+			r_err.error = Variant::CallError::CALL_ERROR_INSTANCE_IS_NULL;
+			return Variant();
+		}
+
+		// Static call on GDScript class
+		GDScript *gds_static = Object::cast_to<GDScript>(obj);
+		if (gds_static) {
+			GDScript *scr = gds_static;
+			while (scr) {
+				const Map<StringName, GDScriptFunction *>::Element *E = scr->get_member_functions().find(p_method);
+				if (E) {
+					if (!E->get()->is_static()) {
+						r_err_text = "Can't call non-static function '" + String(p_method) + "' in script.";
+						r_err.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
+						return Variant();
+					}
+					return E->get()->call_named(nullptr, p_pos_args, p_pos_argc, p_named_names, p_named_args, p_named_argc, r_err, r_err_text);
+				}
+				scr = scr->get_base().ptr();
+			}
+		}
+
+		// Instance call on GDScriptInstance
+		if (obj->get_script_instance() && obj->get_script_instance()->get_language() == GDScriptLanguage::get_singleton()) {
+			GDScriptInstance *gi = static_cast<GDScriptInstance *>(obj->get_script_instance());
+			GDScript *scr = Object::cast_to<GDScript>(gi->get_script().ptr());
+			while (scr) {
+				const Map<StringName, GDScriptFunction *>::Element *E = scr->get_member_functions().find(p_method);
+				if (E) {
+					return E->get()->call_named(gi, p_pos_args, p_pos_argc, p_named_names, p_named_args, p_named_argc, r_err, r_err_text);
+				}
+				scr = scr->get_base().ptr();
+			}
+		}
+
+		// Native C++ MethodBind
+		MethodBind *mb = ClassDB::get_method(obj->get_class_name(), p_method);
+		if (!mb) {
+		Variant ext_ret;
+		if (GDScriptLanguage::get_singleton()->try_call_extension_named(p_base, p_method, p_pos_args, p_pos_argc, p_named_names, p_named_args, p_named_argc, &ext_ret, r_err, r_err_text)) {
+		return ext_ret;
+		}
+		r_err.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
+		return Variant();
+		}
+		if (mb->is_vararg()) {
+			r_err_text = "Named arguments are not supported for vararg method '" + String(p_method) + "'.";
+			r_err.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
+			return Variant();
+		}
+
+#ifdef DEBUG_METHODS_ENABLED
+		Vector<StringName> param_names = mb->get_argument_names();
+		int total_params = mb->get_argument_count();
+		if (p_pos_argc > total_params) {
+			r_err.error = Variant::CallError::CALL_ERROR_TOO_MANY_ARGUMENTS;
+			r_err.argument = total_params;
+			return Variant();
+		}
+
+		Vector<bool> provided;
+		provided.resize(total_params);
+		Vector<const Variant *> ordered;
+		ordered.resize(total_params);
+		Vector<Variant> default_storage;
+		default_storage.resize(total_params);
+
+		for (int i = 0; i < total_params; i++) {
+			provided.write[i] = false;
+			ordered.write[i] = nullptr;
+		}
+		for (int i = 0; i < p_pos_argc; i++) {
+			provided.write[i] = true;
+			ordered.write[i] = p_pos_args[i];
+		}
+
+		for (int j = 0; j < p_named_argc; j++) {
+			int idx = param_names.find(p_named_names[j]);
+			if (idx == -1) {
+				r_err_text = "Unknown named argument '" + String(p_named_names[j]) + "' in call to '" + String(p_method) + "()'.";
+				r_err.error = Variant::CallError::CALL_ERROR_INVALID_ARGUMENT;
+				return Variant();
+			}
+			if (provided[idx]) {
+				r_err_text = "Argument '" + String(p_named_names[j]) + "' specified multiple times in call to '" + String(p_method) + "()'.";
+				r_err.error = Variant::CallError::CALL_ERROR_INVALID_ARGUMENT;
+				return Variant();
+			}
+			provided.write[idx] = true;
+			ordered.write[idx] = p_named_args[j];
+		}
+
+		for (int i = 0; i < total_params; i++) {
+			if (!provided[i]) {
+				if (bool(mb->has_default_argument(i))) {
+					default_storage.write[i] = mb->get_default_argument(i);
+					ordered.write[i] = &default_storage[i];
+				} else {
+					r_err.error = Variant::CallError::CALL_ERROR_TOO_FEW_ARGUMENTS;
+					r_err.argument = total_params - mb->get_default_argument_count();
+					return Variant();
+				}
+			}
+		}
+
+		return mb->call(obj, total_params > 0 ? ordered.ptrw() : nullptr, total_params, r_err);
+#else
+		r_err_text = "Named arguments on native C++ methods require debug metadata.";
+		r_err.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
+		return Variant();
+#endif
+	}
+
+	// Built-in Variant methods
+	List<MethodInfo> methods;
+	p_base->get_method_list(&methods);
+	for (List<MethodInfo>::Element *E = methods.front(); E; E = E->next()) {
+		const MethodInfo &mi = E->get();
+		if (mi.name != p_method) {
+			continue;
+		}
+		if (mi.flags & METHOD_FLAG_VARARG) {
+			r_err_text = "Named arguments are not supported for vararg method '" + String(p_method) + "'.";
+			r_err.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
+			return Variant();
+		}
+
+		int total_params = mi.arguments.size();
+		if (p_pos_argc > total_params) {
+			r_err.error = Variant::CallError::CALL_ERROR_TOO_MANY_ARGUMENTS;
+			r_err.argument = total_params;
+			return Variant();
+		}
+
+		Vector<bool> provided;
+		provided.resize(total_params);
+		Vector<const Variant *> ordered;
+		ordered.resize(total_params);
+		Vector<Variant> default_storage;
+		default_storage.resize(total_params);
+
+		for (int i = 0; i < total_params; i++) {
+			provided.write[i] = false;
+			ordered.write[i] = nullptr;
+		}
+		for (int i = 0; i < p_pos_argc; i++) {
+			provided.write[i] = true;
+			ordered.write[i] = p_pos_args[i];
+		}
+
+		for (int j = 0; j < p_named_argc; j++) {
+			int idx = -1;
+			int k = 0;
+			for (const List<PropertyInfo>::Element *A = mi.arguments.front(); A; A = A->next(), k++) {
+				if (A->get().name == String(p_named_names[j])) {
+					idx = k;
+					break;
+				}
+			}
+			if (idx == -1) {
+				r_err_text = "Unknown named argument '" + String(p_named_names[j]) + "' in call to '" + String(p_method) + "()'.";
+				r_err.error = Variant::CallError::CALL_ERROR_INVALID_ARGUMENT;
+				return Variant();
+			}
+			if (provided[idx]) {
+				r_err_text = "Argument '" + String(p_named_names[j]) + "' specified multiple times in call to '" + String(p_method) + "()'.";
+				r_err.error = Variant::CallError::CALL_ERROR_INVALID_ARGUMENT;
+				return Variant();
+			}
+			provided.write[idx] = true;
+			ordered.write[idx] = p_named_args[j];
+		}
+
+		int req_count = total_params - mi.default_arguments.size();
+		for (int i = 0; i < total_params; i++) {
+			if (!provided[i]) {
+				if (i >= req_count) {
+					default_storage.write[i] = mi.default_arguments[i - req_count];
+					ordered.write[i] = &default_storage[i];
+				} else {
+					r_err.error = Variant::CallError::CALL_ERROR_TOO_FEW_ARGUMENTS;
+					r_err.argument = req_count;
+					return Variant();
+				}
+			}
+		}
+
+		Variant ret;
+		p_base->call_ptr(p_method, total_params > 0 ? ordered.ptrw() : nullptr, total_params, &ret, r_err);
+		return ret;
+	}
+
+	Variant ext_ret;
+	if (GDScriptLanguage::get_singleton()->try_call_extension_named(p_base, p_method, p_pos_args, p_pos_argc, p_named_names, p_named_args, p_named_argc, &ext_ret, r_err, r_err_text)) {
+		return ext_ret;
+	}
+
+	r_err.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
+	return Variant();
+}
+
+Variant GDScriptFunction::call_named(GDScriptInstance *p_instance, const Variant **p_pos_args, int p_pos_argcount, const StringName *p_named_names, const Variant **p_named_args, int p_named_argcount, Variant::CallError &r_err, String &r_err_text) {
+	if (p_pos_argcount > _argument_count) {
+		r_err.error = Variant::CallError::CALL_ERROR_TOO_MANY_ARGUMENTS;
+		r_err.argument = _argument_count;
+		return Variant();
+	}
+
+	bool stack_provided[64];
+	const Variant *stack_ordered[64];
+	Vector<bool> heap_provided;
+	Vector<const Variant *> heap_ordered;
+
+	bool *provided = stack_provided;
+	const Variant **ordered = stack_ordered;
+	if (_argument_count > 64) {
+		heap_provided.resize(_argument_count);
+		heap_ordered.resize(_argument_count);
+		provided = heap_provided.ptrw();
+		ordered = heap_ordered.ptrw();
+	}
+
+	for (int i = 0; i < _argument_count; i++) {
+		provided[i] = false;
+		ordered[i] = nullptr;
+	}
+	for (int i = 0; i < p_pos_argcount; i++) {
+		provided[i] = true;
+		ordered[i] = p_pos_args[i];
+	}
+
+	for (int j = 0; j < p_named_argcount; j++) {
+		int idx = arg_names.find(p_named_names[j]);
+		if (idx == -1) {
+			r_err_text = "Unknown named argument '" + String(p_named_names[j]) + "' in call to '" + String(name) + "()'.";
+			r_err.error = Variant::CallError::CALL_ERROR_INVALID_ARGUMENT;
+			return Variant();
+		}
+		if (provided[idx]) {
+			r_err_text = "Argument '" + String(p_named_names[j]) + "' specified multiple times in call to '" + String(name) + "()'.";
+			r_err.error = Variant::CallError::CALL_ERROR_INVALID_ARGUMENT;
+			return Variant();
+		}
+		provided[idx] = true;
+		ordered[idx] = p_named_args[j];
+	}
+
+	int req_count = _argument_count - _default_arg_count;
+	for (int i = 0; i < req_count; i++) {
+		if (!provided[i]) {
+			r_err_text = "Missing required argument '" + String(arg_names[i]) + "' in call to '" + String(name) + "()'.";
+			r_err.error = Variant::CallError::CALL_ERROR_TOO_FEW_ARGUMENTS;
+			r_err.argument = req_count;
+			return Variant();
+		}
+	}
+
+	return call(p_instance, ordered, _argument_count, r_err, nullptr, provided);
+}
+
+Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Variant::CallError &r_err, CallState *p_state, const bool *p_provided) {
 	OPCODES_TABLE;
 
 	if (!_code_ptr) {
@@ -277,6 +550,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	GDScript *script;
 	int ip = 0;
 	int line = _initial_line;
+	int defarg_cursor = 0;
 
 	if (p_state) {
 		//use existing (supplied) state (yielded)
@@ -315,6 +589,10 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			if (_stack_size) {
 				stack = (Variant *)aptr;
 				for (int i = 0; i < p_argcount; i++) {
+					if (p_provided && !p_provided[i]) {
+						memnew_placement(&stack[i], Variant);
+						continue;
+					}
 					if (!argument_types[i].has_type) {
 						memnew_placement(&stack[i], Variant(*p_args[i]));
 						continue;
@@ -1044,10 +1322,16 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #endif
 				Variant::CallError err;
 				if (call_ret) {
-					GET_VARIANT_PTR(ret, argc);
-					base->call_ptr(*methodname, (const Variant **)argptrs, argc, ret, err);
+				GET_VARIANT_PTR(ret, argc);
+				base->call_ptr(*methodname, (const Variant **)argptrs, argc, ret, err);
+				if (err.error == Variant::CallError::CALL_ERROR_INVALID_METHOD) {
+				GDScriptLanguage::get_singleton()->try_call_extension(base, *methodname, (const Variant **)argptrs, argc, ret, err);
+				}
 				} else {
-					base->call_ptr(*methodname, (const Variant **)argptrs, argc, nullptr, err);
+				base->call_ptr(*methodname, (const Variant **)argptrs, argc, nullptr, err);
+				if (err.error == Variant::CallError::CALL_ERROR_INVALID_METHOD) {
+				GDScriptLanguage::get_singleton()->try_call_extension(base, *methodname, (const Variant **)argptrs, argc, nullptr, err);
+				}
 				}
 #ifdef DEBUG_ENABLED
 				if (GDScriptLanguage::get_singleton()->profiling) {
@@ -1090,6 +1374,82 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				//_call_func(NULL,base,*methodname,ip,argc,p_instance,stack);
 				ip += argc + 1;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_CALL_NAMED_RETURN)
+			OPCODE(OPCODE_CALL_NAMED) {
+				CHECK_SPACE(5);
+				bool call_ret = _code_ptr[ip] == OPCODE_CALL_NAMED_RETURN;
+
+				int pos_argc = _code_ptr[ip + 1];
+				int named_argc = _code_ptr[ip + 2];
+				GET_VARIANT_PTR(base, 3);
+				int nameg = _code_ptr[ip + 4];
+
+				GD_ERR_BREAK(nameg < 0 || nameg >= _global_names_count);
+				const StringName *methodname = &_global_names_ptr[nameg];
+
+				GD_ERR_BREAK(pos_argc < 0 || named_argc < 0);
+				ip += 5;
+				int code_words = pos_argc + named_argc * 2;
+				CHECK_SPACE(code_words + 1);
+				Variant **argptrs = call_args;
+
+				for (int i = 0; i < pos_argc; i++) {
+					GET_VARIANT_PTR(v, i);
+					argptrs[i] = v;
+				}
+
+				StringName stack_names[32];
+				Vector<StringName> heap_names;
+				StringName *named_names = stack_names;
+				if (named_argc > 32) {
+					heap_names.resize(named_argc);
+					named_names = heap_names.ptrw();
+				}
+
+				for (int j = 0; j < named_argc; j++) {
+					int nidx = _code_ptr[ip + pos_argc + j * 2];
+					GD_ERR_BREAK(nidx < 0 || nidx >= _global_names_count);
+					named_names[j] = _global_names_ptr[nidx];
+					GET_VARIANT_PTR(v, pos_argc + j * 2 + 1);
+					argptrs[pos_argc + j] = v;
+				}
+
+#ifdef DEBUG_ENABLED
+				uint64_t call_time = 0;
+				if (GDScriptLanguage::get_singleton()->profiling) {
+					call_time = OS::get_singleton()->get_ticks_usec();
+				}
+#endif
+
+				Variant::CallError err;
+				String named_err_text;
+				Variant res = _call_variant_named(base, *methodname, (const Variant **)argptrs, pos_argc, named_names, (const Variant **)(argptrs + pos_argc), named_argc, err, named_err_text);
+				if (call_ret) {
+					GET_VARIANT_PTR(ret, code_words);
+					*ret = res;
+				}
+
+#ifdef DEBUG_ENABLED
+				if (GDScriptLanguage::get_singleton()->profiling) {
+					function_call_time += OS::get_singleton()->get_ticks_usec() - call_time;
+				}
+
+				if (err.error != Variant::CallError::CALL_OK) {
+					if (!named_err_text.empty()) {
+						err_text = named_err_text;
+					} else {
+						String methodstr = *methodname;
+						String basestr = _get_var_type(base);
+						err_text = _get_call_error(err, "function '" + methodstr + "' in base '" + basestr + "'", (const Variant **)argptrs);
+					}
+					OPCODE_BREAK;
+				}
+#endif
+
+				ip += code_words + 1;
 			}
 			DISPATCH_OPCODE;
 
@@ -1202,6 +1562,88 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				}
 
 				ip += 4 + argc;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_CALL_SELF_BASE_NAMED) {
+				CHECK_SPACE(4);
+				int self_fun = _code_ptr[ip + 1];
+#ifdef DEBUG_ENABLED
+				if (self_fun < 0 || self_fun >= _global_names_count) {
+					err_text = "compiler bug, function name not found";
+					OPCODE_BREAK;
+				}
+#endif
+				const StringName *methodname = &_global_names_ptr[self_fun];
+				int pos_argc = _code_ptr[ip + 2];
+				int named_argc = _code_ptr[ip + 3];
+				GD_ERR_BREAK(pos_argc < 0 || named_argc < 0);
+
+				int code_words = pos_argc + named_argc * 2;
+				CHECK_SPACE(4 + code_words + 1);
+
+				Variant **argptrs = call_args;
+				for (int i = 0; i < pos_argc; i++) {
+					GET_VARIANT_PTR(v, 4 + i);
+					argptrs[i] = v;
+				}
+
+				StringName stack_names[32];
+				Vector<StringName> heap_names;
+				StringName *named_names = stack_names;
+				if (named_argc > 32) {
+					heap_names.resize(named_argc);
+					named_names = heap_names.ptrw();
+				}
+
+				for (int j = 0; j < named_argc; j++) {
+					int nidx = _code_ptr[ip + 4 + pos_argc + j * 2];
+					GD_ERR_BREAK(nidx < 0 || nidx >= _global_names_count);
+					named_names[j] = _global_names_ptr[nidx];
+					GET_VARIANT_PTR(v, 4 + pos_argc + j * 2 + 1);
+					argptrs[pos_argc + j] = v;
+				}
+
+				GET_VARIANT_PTR(dst, 4 + code_words);
+
+				const GDScript *gds = _script;
+				const Map<StringName, GDScriptFunction *>::Element *E = nullptr;
+				while (gds->base.ptr()) {
+					gds = gds->base.ptr();
+					E = gds->member_functions.find(*methodname);
+					if (E) {
+						break;
+					}
+				}
+
+				Variant::CallError err;
+				String named_err_text;
+
+				if (E) {
+					*dst = E->get()->call_named(p_instance, (const Variant **)argptrs, pos_argc, named_names, (const Variant **)(argptrs + pos_argc), named_argc, err, named_err_text);
+				} else if (gds->native.ptr()) {
+					MethodBind *mb = ClassDB::get_method(gds->native->get_name(), *methodname);
+					if (!mb) {
+						err.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
+					} else {
+						Variant base_var = p_instance->owner;
+						*dst = _call_variant_named(&base_var, *methodname, (const Variant **)argptrs, pos_argc, named_names, (const Variant **)(argptrs + pos_argc), named_argc, err, named_err_text);
+					}
+				} else {
+					err.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;
+				}
+
+				if (err.error != Variant::CallError::CALL_OK) {
+					if (!named_err_text.empty()) {
+						err_text = named_err_text;
+					} else {
+						String methodstr = *methodname;
+						err_text = _get_call_error(err, "function '" + methodstr + "'", (const Variant **)argptrs);
+					}
+					OPCODE_BREAK;
+				}
+
+				ip += 5 + code_words;
 			}
 			DISPATCH_OPCODE;
 
@@ -1356,9 +1798,58 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			}
 			DISPATCH_OPCODE;
 
+			OPCODE(OPCODE_JUMP_IF_INVALID) {
+				CHECK_SPACE(3);
+
+				GET_VARIANT_PTR(test, 1);
+
+				bool invalid = (test->get_type() == Variant::NIL) ||
+						(test->get_type() == Variant::OBJECT && (test->is_invalid_object() || test->operator Object *() == nullptr));
+
+				if (invalid) {
+					int to = _code_ptr[ip + 2];
+					GD_ERR_BREAK(to < 0 || to > _code_size);
+					ip = to;
+				} else {
+					ip += 3;
+				}
+			}
+			DISPATCH_OPCODE;
+
 			OPCODE(OPCODE_JUMP_TO_DEF_ARGUMENT) {
 				CHECK_SPACE(2);
-				ip = _default_arg_ptr[defarg];
+				if (p_provided) {
+					int req_count = _argument_count - _default_arg_count;
+					defarg_cursor = 0;
+					while (defarg_cursor < _default_arg_count && p_provided[req_count + defarg_cursor]) {
+						defarg_cursor++;
+					}
+					if (defarg_cursor < _default_arg_count) {
+						ip = _default_arg_ptr[_default_arg_count - defarg_cursor];
+					} else {
+						ip = _default_arg_ptr[0];
+					}
+				} else {
+					ip = _default_arg_ptr[defarg];
+				}
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_NEXT_DEF_ARGUMENT) {
+				if (p_provided) {
+					int req_count = _argument_count - _default_arg_count;
+					defarg_cursor++;
+					while (defarg_cursor < _default_arg_count && p_provided[req_count + defarg_cursor]) {
+						defarg_cursor++;
+					}
+					if (defarg_cursor < _default_arg_count) {
+						ip = _default_arg_ptr[_default_arg_count - defarg_cursor];
+					} else {
+						ip = _default_arg_ptr[0];
+					}
+				} else {
+					ip += 1;
+				}
 			}
 			DISPATCH_OPCODE;
 

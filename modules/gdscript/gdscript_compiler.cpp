@@ -120,6 +120,7 @@ GDScriptDataType GDScriptCompiler::_gdtype_from_datatype(const GDScriptParser::D
 
 	GDScriptDataType result;
 	result.has_type = true;
+	result.is_nullable = p_datatype.is_nullable;
 
 	switch (p_datatype.kind) {
 		case GDScriptParser::DataType::BUILTIN: {
@@ -217,7 +218,8 @@ int GDScriptCompiler::_parse_assign_right_expression(CodeGen &codegen, const GDS
 			var_op = Variant::OP_BIT_XOR;
 			break;
 		case GDScriptParser::OperatorNode::OP_INIT_ASSIGN:
-		case GDScriptParser::OperatorNode::OP_ASSIGN: {
+		case GDScriptParser::OperatorNode::OP_ASSIGN:
+		case GDScriptParser::OperatorNode::OP_ASSIGN_NULL_COALESCE: {
 			//none
 		} break;
 		default: {
@@ -557,16 +559,183 @@ int GDScriptCompiler::_parse_expression(CodeGen &codegen, const GDScriptParser::
 						arguments.push_back(ret);
 					}
 
-					//push call bytecode
-					codegen.opcodes.push_back(GDScriptFunction::OPCODE_CALL_SELF_BASE); // basic type constructor
+					if (!on->named_arg_names.empty()) {
+						int named_argc = on->named_arg_names.size();
+						int pos_argc = arguments.size() - named_argc;
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_CALL_SELF_BASE_NAMED);
+						codegen.opcodes.push_back(codegen.get_name_map_pos(in->name));
+						codegen.opcodes.push_back(pos_argc);
+						codegen.opcodes.push_back(named_argc);
+						codegen.alloc_call(arguments.size());
+						for (int i = 0; i < pos_argc; i++) {
+							codegen.opcodes.push_back(arguments[i]);
+						}
+						for (int j = 0; j < named_argc; j++) {
+							codegen.opcodes.push_back(codegen.get_name_map_pos(on->named_arg_names[j]));
+							codegen.opcodes.push_back(arguments[pos_argc + j]);
+						}
+					} else {
+						//push call bytecode
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_CALL_SELF_BASE); // basic type constructor
 
-					codegen.opcodes.push_back(codegen.get_name_map_pos(in->name)); //instance
-					codegen.opcodes.push_back(arguments.size()); //argument count
-					codegen.alloc_call(arguments.size());
-					for (int i = 0; i < arguments.size(); i++) {
-						codegen.opcodes.push_back(arguments[i]); //arguments
+						codegen.opcodes.push_back(codegen.get_name_map_pos(in->name)); //instance
+						codegen.opcodes.push_back(arguments.size()); //argument count
+						codegen.alloc_call(arguments.size());
+						for (int i = 0; i < arguments.size(); i++) {
+							codegen.opcodes.push_back(arguments[i]); //arguments
+						}
 					}
 
+				} break;
+				case GDScriptParser::OperatorNode::OP_SAFE_CALL: {
+					ERR_FAIL_COND_V(on->arguments.size() < 2, -1);
+
+					int slevel = p_stack_level;
+					int base_addr = _parse_expression(codegen, on->arguments[0], slevel);
+					if (base_addr < 0) {
+						return base_addr;
+					}
+					if (((base_addr & GDScriptFunction::ADDR_TYPE_MASK) >> GDScriptFunction::ADDR_BITS) == GDScriptFunction::ADDR_TYPE_STACK) {
+						slevel++;
+						codegen.alloc_stack(slevel);
+					}
+					int dst_addr = p_stack_level | (GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+					codegen.alloc_stack(p_stack_level);
+
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP_IF_INVALID);
+					codegen.opcodes.push_back(base_addr);
+					int jump_null_pos = codegen.opcodes.size();
+					codegen.opcodes.push_back(0);
+
+					if (on->arguments[1]->type != GDScriptParser::Node::TYPE_IDENTIFIER) {
+						_set_error("Attempt to call a non-identifier.", on);
+						return -1;
+					}
+					int name_idx = codegen.get_name_map_pos(static_cast<GDScriptParser::IdentifierNode *>(on->arguments[1])->name);
+
+					Vector<int> call_args_addrs;
+					for (int i = 2; i < on->arguments.size(); i++) {
+						int ret = _parse_expression(codegen, on->arguments[i], slevel);
+						if (ret < 0) {
+							return ret;
+						}
+						if (((ret & GDScriptFunction::ADDR_TYPE_MASK) >> GDScriptFunction::ADDR_BITS) == GDScriptFunction::ADDR_TYPE_STACK) {
+							slevel++;
+							codegen.alloc_stack(slevel);
+						}
+						call_args_addrs.push_back(ret);
+					}
+
+					if (!on->named_arg_names.empty()) {
+						int total_args = call_args_addrs.size();
+						int named_argc = on->named_arg_names.size();
+						int pos_argc = total_args - named_argc;
+						codegen.opcodes.push_back(p_root ? GDScriptFunction::OPCODE_CALL_NAMED : GDScriptFunction::OPCODE_CALL_NAMED_RETURN);
+						codegen.opcodes.push_back(pos_argc);
+						codegen.opcodes.push_back(named_argc);
+						codegen.opcodes.push_back(base_addr);
+						codegen.opcodes.push_back(name_idx);
+						codegen.alloc_call(total_args);
+						for (int i = 0; i < pos_argc; i++) {
+							codegen.opcodes.push_back(call_args_addrs[i]);
+						}
+						for (int j = 0; j < named_argc; j++) {
+							codegen.opcodes.push_back(codegen.get_name_map_pos(on->named_arg_names[j]));
+							codegen.opcodes.push_back(call_args_addrs[pos_argc + j]);
+						}
+					} else {
+						codegen.opcodes.push_back(p_root ? GDScriptFunction::OPCODE_CALL : GDScriptFunction::OPCODE_CALL_RETURN);
+						codegen.opcodes.push_back(call_args_addrs.size());
+						codegen.opcodes.push_back(base_addr);
+						codegen.opcodes.push_back(name_idx);
+						codegen.alloc_call(call_args_addrs.size());
+						for (int i = 0; i < call_args_addrs.size(); i++) {
+							codegen.opcodes.push_back(call_args_addrs[i]);
+						}
+					}
+					codegen.opcodes.push_back(dst_addr);
+
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP);
+					int jump_end_pos = codegen.opcodes.size();
+					codegen.opcodes.push_back(0);
+
+					codegen.opcodes.write[jump_null_pos] = codegen.opcodes.size();
+					if (!p_root) {
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN);
+						codegen.opcodes.push_back(dst_addr);
+						codegen.opcodes.push_back(GDScriptFunction::ADDR_TYPE_NIL << GDScriptFunction::ADDR_BITS);
+					}
+					codegen.opcodes.write[jump_end_pos] = codegen.opcodes.size();
+					return dst_addr;
+				} break;
+				case GDScriptParser::OperatorNode::OP_SAFE_INDEX_NAMED: {
+					ERR_FAIL_COND_V(on->arguments.size() != 2, -1);
+
+					int from = _parse_expression(codegen, on->arguments[0], p_stack_level);
+					if (from < 0) {
+						return from;
+					}
+					int dst_addr = p_stack_level | (GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+					codegen.alloc_stack(p_stack_level);
+
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP_IF_INVALID);
+					codegen.opcodes.push_back(from);
+					int jump_null_pos = codegen.opcodes.size();
+					codegen.opcodes.push_back(0);
+
+					int index = codegen.get_name_map_pos(static_cast<GDScriptParser::IdentifierNode *>(on->arguments[1])->name);
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_GET_NAMED);
+					codegen.opcodes.push_back(from);
+					codegen.opcodes.push_back(index);
+					codegen.opcodes.push_back(dst_addr);
+
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP);
+					int jump_end_pos = codegen.opcodes.size();
+					codegen.opcodes.push_back(0);
+
+					codegen.opcodes.write[jump_null_pos] = codegen.opcodes.size();
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN);
+					codegen.opcodes.push_back(dst_addr);
+					codegen.opcodes.push_back(GDScriptFunction::ADDR_TYPE_NIL << GDScriptFunction::ADDR_BITS);
+					codegen.opcodes.write[jump_end_pos] = codegen.opcodes.size();
+					return dst_addr;
+				} break;
+				case GDScriptParser::OperatorNode::OP_NULL_COALESCE: {
+					ERR_FAIL_COND_V(on->arguments.size() != 2, -1);
+
+					int res_a = _parse_expression(codegen, on->arguments[0], p_stack_level);
+					if (res_a < 0) {
+						return res_a;
+					}
+					int dst_addr = p_stack_level | (GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+					codegen.alloc_stack(p_stack_level);
+
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP_IF_INVALID);
+					codegen.opcodes.push_back(res_a);
+					int jump_rhs_pos = codegen.opcodes.size();
+					codegen.opcodes.push_back(0);
+
+					if (res_a != dst_addr) {
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN);
+						codegen.opcodes.push_back(dst_addr);
+						codegen.opcodes.push_back(res_a);
+					}
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP);
+					int jump_end_pos = codegen.opcodes.size();
+					codegen.opcodes.push_back(0);
+
+					codegen.opcodes.write[jump_rhs_pos] = codegen.opcodes.size();
+					int res_b = _parse_expression(codegen, on->arguments[1], p_stack_level);
+					if (res_b < 0) {
+						return res_b;
+					}
+					if (res_b != dst_addr) {
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN);
+						codegen.opcodes.push_back(dst_addr);
+						codegen.opcodes.push_back(res_b);
+					}
+					codegen.opcodes.write[jump_end_pos] = codegen.opcodes.size();
+					return dst_addr;
 				} break;
 				case GDScriptParser::OperatorNode::OP_CALL: {
 					if (on->arguments[0]->type == GDScriptParser::Node::TYPE_TYPE) {
@@ -668,11 +837,30 @@ int GDScriptCompiler::_parse_expression(CodeGen &codegen, const GDScriptParser::
 							arguments.push_back(ret);
 						}
 
-						codegen.opcodes.push_back(p_root ? GDScriptFunction::OPCODE_CALL : GDScriptFunction::OPCODE_CALL_RETURN); // perform operator
-						codegen.opcodes.push_back(on->arguments.size() - 2);
-						codegen.alloc_call(on->arguments.size() - 2);
-						for (int i = 0; i < arguments.size(); i++) {
-							codegen.opcodes.push_back(arguments[i]);
+						if (!on->named_arg_names.empty()) {
+							int total_args = on->arguments.size() - 2;
+							int named_argc = on->named_arg_names.size();
+							int pos_argc = total_args - named_argc;
+							codegen.opcodes.push_back(p_root ? GDScriptFunction::OPCODE_CALL_NAMED : GDScriptFunction::OPCODE_CALL_NAMED_RETURN);
+							codegen.opcodes.push_back(pos_argc);
+							codegen.opcodes.push_back(named_argc);
+							codegen.opcodes.push_back(arguments[0]); // base
+							codegen.opcodes.push_back(arguments[1]); // method name
+							codegen.alloc_call(total_args);
+							for (int i = 0; i < pos_argc; i++) {
+								codegen.opcodes.push_back(arguments[2 + i]);
+							}
+							for (int j = 0; j < named_argc; j++) {
+								codegen.opcodes.push_back(codegen.get_name_map_pos(on->named_arg_names[j]));
+								codegen.opcodes.push_back(arguments[2 + pos_argc + j]);
+							}
+						} else {
+							codegen.opcodes.push_back(p_root ? GDScriptFunction::OPCODE_CALL : GDScriptFunction::OPCODE_CALL_RETURN); // perform operator
+							codegen.opcodes.push_back(on->arguments.size() - 2);
+							codegen.alloc_call(on->arguments.size() - 2);
+							for (int i = 0; i < arguments.size(); i++) {
+								codegen.opcodes.push_back(arguments[i]);
+							}
 						}
 					}
 				} break;
@@ -995,6 +1183,120 @@ int GDScriptCompiler::_parse_expression(CodeGen &codegen, const GDScriptParser::
 				case GDScriptParser::OperatorNode::OP_ASSIGN_SHIFT_RIGHT:
 				case GDScriptParser::OperatorNode::OP_ASSIGN_BIT_AND:
 				case GDScriptParser::OperatorNode::OP_ASSIGN_BIT_OR:
+				case GDScriptParser::OperatorNode::OP_ASSIGN_NULL_COALESCE: {
+					ERR_FAIL_COND_V(on->arguments.size() != 2, -1);
+
+					int slevel = p_stack_level;
+					if (on->arguments[0]->type == GDScriptParser::Node::TYPE_IDENTIFIER && _is_class_member_property(codegen, static_cast<GDScriptParser::IdentifierNode *>(on->arguments[0])->name)) {
+						int name_idx = codegen.get_name_map_pos(static_cast<GDScriptParser::IdentifierNode *>(on->arguments[0])->name);
+						int tmp_addr = slevel | (GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+						codegen.alloc_stack(slevel);
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_GET_MEMBER);
+						codegen.opcodes.push_back(name_idx);
+						codegen.opcodes.push_back(tmp_addr);
+
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP_IF_INVALID);
+						codegen.opcodes.push_back(tmp_addr);
+						int jump_do_pos = codegen.opcodes.size();
+						codegen.opcodes.push_back(0);
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP);
+						int jump_end_pos = codegen.opcodes.size();
+						codegen.opcodes.push_back(0);
+
+						codegen.opcodes.write[jump_do_pos] = codegen.opcodes.size();
+						int src_b = _parse_expression(codegen, on->arguments[1], slevel);
+						if (src_b < 0) {
+							return -1;
+						}
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_SET_MEMBER);
+						codegen.opcodes.push_back(name_idx);
+						codegen.opcodes.push_back(src_b);
+						codegen.opcodes.write[jump_end_pos] = codegen.opcodes.size();
+						return GDScriptFunction::ADDR_TYPE_NIL << GDScriptFunction::ADDR_BITS;
+					}
+
+					if (on->arguments[0]->type == GDScriptParser::Node::TYPE_OPERATOR && (static_cast<GDScriptParser::OperatorNode *>(on->arguments[0])->op == GDScriptParser::OperatorNode::OP_INDEX || static_cast<GDScriptParser::OperatorNode *>(on->arguments[0])->op == GDScriptParser::OperatorNode::OP_INDEX_NAMED)) {
+						const GDScriptParser::OperatorNode *lhs_op = static_cast<const GDScriptParser::OperatorNode *>(on->arguments[0]);
+						bool named = lhs_op->op == GDScriptParser::OperatorNode::OP_INDEX_NAMED;
+						int obj_addr = _parse_expression(codegen, lhs_op->arguments[0], slevel);
+						if (obj_addr < 0) {
+							return -1;
+						}
+						if (((obj_addr & GDScriptFunction::ADDR_TYPE_MASK) >> GDScriptFunction::ADDR_BITS) == GDScriptFunction::ADDR_TYPE_STACK) {
+							slevel++;
+							codegen.alloc_stack(slevel);
+						}
+						int idx_addr = named ? codegen.get_name_map_pos(static_cast<const GDScriptParser::IdentifierNode *>(lhs_op->arguments[1])->name) : _parse_expression(codegen, lhs_op->arguments[1], slevel);
+						if (idx_addr < 0) {
+							return -1;
+						}
+						if (!named && (((idx_addr & GDScriptFunction::ADDR_TYPE_MASK) >> GDScriptFunction::ADDR_BITS) == GDScriptFunction::ADDR_TYPE_STACK)) {
+							slevel++;
+							codegen.alloc_stack(slevel);
+						}
+						int tmp_addr = slevel | (GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+						codegen.alloc_stack(slevel);
+						codegen.opcodes.push_back(named ? GDScriptFunction::OPCODE_GET_NAMED : GDScriptFunction::OPCODE_GET);
+						codegen.opcodes.push_back(obj_addr);
+						codegen.opcodes.push_back(idx_addr);
+						codegen.opcodes.push_back(tmp_addr);
+
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP_IF_INVALID);
+						codegen.opcodes.push_back(tmp_addr);
+						int jump_do_pos = codegen.opcodes.size();
+						codegen.opcodes.push_back(0);
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP);
+						int jump_end_pos = codegen.opcodes.size();
+						codegen.opcodes.push_back(0);
+
+						codegen.opcodes.write[jump_do_pos] = codegen.opcodes.size();
+						int src_b = _parse_expression(codegen, on->arguments[1], slevel);
+						if (src_b < 0) {
+							return -1;
+						}
+						codegen.opcodes.push_back(named ? GDScriptFunction::OPCODE_SET_NAMED : GDScriptFunction::OPCODE_SET);
+						codegen.opcodes.push_back(obj_addr);
+						codegen.opcodes.push_back(idx_addr);
+						codegen.opcodes.push_back(src_b);
+						codegen.opcodes.write[jump_end_pos] = codegen.opcodes.size();
+						return obj_addr;
+					}
+
+					int dst_address_a = _parse_expression(codegen, on->arguments[0], slevel);
+					if (dst_address_a < 0) {
+						return -1;
+					}
+					if (((dst_address_a & GDScriptFunction::ADDR_TYPE_MASK) >> GDScriptFunction::ADDR_BITS) == GDScriptFunction::ADDR_TYPE_STACK) {
+						slevel++;
+						codegen.alloc_stack(slevel);
+					}
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP_IF_INVALID);
+					codegen.opcodes.push_back(dst_address_a);
+					int jump_do_pos = codegen.opcodes.size();
+					codegen.opcodes.push_back(0);
+					codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP);
+					int jump_end_pos = codegen.opcodes.size();
+					codegen.opcodes.push_back(0);
+
+					codegen.opcodes.write[jump_do_pos] = codegen.opcodes.size();
+					int src_address_b = _parse_expression(codegen, on->arguments[1], slevel);
+					if (src_address_b < 0) {
+						return -1;
+					}
+					GDScriptDataType assign_type = _gdtype_from_datatype(on->arguments[0]->get_datatype());
+					if (assign_type.has_type && assign_type.kind == GDScriptDataType::BUILTIN && !assign_type.is_nullable) {
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN);
+						codegen.opcodes.push_back(assign_type.builtin_type);
+						codegen.opcodes.push_back(dst_address_a);
+						codegen.opcodes.push_back(src_address_b);
+					} else {
+						codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN);
+						codegen.opcodes.push_back(dst_address_a);
+						codegen.opcodes.push_back(src_address_b);
+					}
+					codegen.opcodes.write[jump_end_pos] = codegen.opcodes.size();
+					return dst_address_a;
+				} break;
 				case GDScriptParser::OperatorNode::OP_ASSIGN_BIT_XOR:
 				case GDScriptParser::OperatorNode::OP_INIT_ASSIGN:
 				case GDScriptParser::OperatorNode::OP_ASSIGN: {
@@ -1203,10 +1505,29 @@ int GDScriptCompiler::_parse_expression(CodeGen &codegen, const GDScriptParser::
 							// Typed assignment
 							switch (assign_type.kind) {
 								case GDScriptDataType::BUILTIN: {
-									codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN); // perform operator
-									codegen.opcodes.push_back(assign_type.builtin_type); // variable type
-									codegen.opcodes.push_back(dst_address_a); // argument 1
-									codegen.opcodes.push_back(src_address_b); // argument 2
+									if (assign_type.is_nullable) {
+										codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP_IF_INVALID);
+										codegen.opcodes.push_back(src_address_b);
+										int jump_null_pos = codegen.opcodes.size();
+										codegen.opcodes.push_back(0);
+										codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN);
+										codegen.opcodes.push_back(assign_type.builtin_type);
+										codegen.opcodes.push_back(dst_address_a);
+										codegen.opcodes.push_back(src_address_b);
+										codegen.opcodes.push_back(GDScriptFunction::OPCODE_JUMP);
+										int jump_end_pos = codegen.opcodes.size();
+										codegen.opcodes.push_back(0);
+										codegen.opcodes.write[jump_null_pos] = codegen.opcodes.size();
+										codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN);
+										codegen.opcodes.push_back(dst_address_a);
+										codegen.opcodes.push_back(GDScriptFunction::ADDR_TYPE_NIL << GDScriptFunction::ADDR_BITS);
+										codegen.opcodes.write[jump_end_pos] = codegen.opcodes.size();
+									} else {
+										codegen.opcodes.push_back(GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN); // perform operator
+										codegen.opcodes.push_back(assign_type.builtin_type); // variable type
+										codegen.opcodes.push_back(dst_address_a); // argument 1
+										codegen.opcodes.push_back(src_address_b); // argument 2
+									}
 								} break;
 								case GDScriptDataType::NATIVE: {
 									int class_idx;
@@ -1628,8 +1949,8 @@ Error GDScriptCompiler::_parse_function(GDScript *p_script, const GDScriptParser
 	codegen.current_line = 0;
 	codegen.call_max = 0;
 	codegen.debug_stack = ScriptDebugger::get_singleton() != nullptr;
+Vector<StringName> argnames;
 #ifdef TOOLS_ENABLED
-	Vector<StringName> argnames;
 	Vector<Variant> default_arg_values;
 #endif
 
@@ -1645,9 +1966,7 @@ Error GDScriptCompiler::_parse_function(GDScript *p_script, const GDScriptParser
 			//}
 
 			codegen.add_stack_identifier(p_func->arguments[i], i);
-#ifdef TOOLS_ENABLED
 			argnames.push_back(p_func->arguments[i]);
-#endif
 		}
 		stack_level = p_func->arguments.size();
 	}
@@ -1695,6 +2014,7 @@ Error GDScriptCompiler::_parse_function(GDScript *p_script, const GDScriptParser
 			defarg_addr.push_back(codegen.opcodes.size());
 			for (int i = 0; i < p_func->default_values.size(); i++) {
 				_parse_expression(codegen, p_func->default_values[i], stack_level, true);
+				codegen.opcodes.push_back(GDScriptFunction::OPCODE_NEXT_DEF_ARGUMENT);
 				defarg_addr.push_back(codegen.opcodes.size());
 #ifdef TOOLS_ENABLED
 				const GDScriptParser::OperatorNode *assign = static_cast<const GDScriptParser::OperatorNode *>(p_func->default_values[i]);
@@ -1752,8 +2072,8 @@ Error GDScriptCompiler::_parse_function(GDScript *p_script, const GDScriptParser
 		gdfunc->return_type.builtin_type = Variant::NIL;
 	}
 
-#ifdef TOOLS_ENABLED
 	gdfunc->arg_names = argnames;
+#ifdef TOOLS_ENABLED
 	gdfunc->default_arg_values = default_arg_values;
 #endif
 	//constants
@@ -1898,8 +2218,10 @@ Error GDScriptCompiler::_parse_class_level(GDScript *p_script, const GDScriptPar
 	p_script->_base = nullptr;
 	p_script->members.clear();
 	p_script->constants.clear();
+	GDScriptLanguage::get_singleton()->unregister_script_extensions(p_script);
+	p_script->extension_functions.clear();
 	for (Map<StringName, GDScriptFunction *>::Element *E = p_script->member_functions.front(); E; E = E->next()) {
-		memdelete(E->get());
+	memdelete(E->get());
 	}
 	p_script->member_functions.clear();
 	p_script->member_indices.clear();
@@ -1953,7 +2275,7 @@ Error GDScriptCompiler::_parse_class_level(GDScript *p_script, const GDScriptPar
 		GDScript::MemberInfo minfo;
 		minfo.index = p_script->member_indices.size();
 
-		if (p_class->variables[i]._export.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY)) {
+		if (p_class->variables[i]._export.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_BUTTON)) {
 			p_script->member_info[name] = p_class->variables[i]._export;
 			p_script->members_order.push_back(p_class->variables[i]._export);
 			p_script->member_indices[name] = minfo;
@@ -2093,10 +2415,18 @@ Error GDScriptCompiler::_parse_class_blocks(GDScript *p_script, const GDScriptPa
 	//parse static methods
 
 	for (int i = 0; i < p_class->static_functions.size(); i++) {
-		Error err = _parse_function(p_script, p_class, p_class->static_functions[i]);
-		if (err) {
-			return err;
-		}
+	const GDScriptParser::FunctionNode *fn_node = p_class->static_functions[i];
+	Error err = _parse_function(p_script, p_class, fn_node);
+	if (err) {
+	return err;
+	}
+	if (fn_node->is_extension) {
+	GDScript::ExtensionEntry entry;
+	entry.target_type = fn_node->extension_target_name;
+	entry.method_name = fn_node->extension_method_name;
+	entry.function = p_script->member_functions[fn_node->name];
+	p_script->extension_functions.push_back(entry);
+	}
 	}
 
 	if (!has_initializer) {
@@ -2175,6 +2505,7 @@ Error GDScriptCompiler::_parse_class_blocks(GDScript *p_script, const GDScriptPa
 	}
 
 	p_script->valid = true;
+	GDScriptLanguage::get_singleton()->register_script_extensions(p_script);
 	return OK;
 }
 

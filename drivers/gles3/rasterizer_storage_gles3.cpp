@@ -4741,6 +4741,7 @@ void RasterizerStorageGLES3::_update_shader(Shader *p_shader) const {
 
 			shaders.actions_scene.usage_flag_pointers["SSS_STRENGTH"] = &p_shader->spatial.uses_sss;
 			shaders.actions_scene.usage_flag_pointers["CUSTOM_PASS_DATA"] = &p_shader->spatial.uses_custom_pass;
+			shaders.actions_scene.usage_flag_pointers["MATERIAL_ID"] = &p_shader->spatial.uses_custom_pass;
 			shaders.actions_scene.usage_flag_pointers["CUSTOM_TEXTURE"] = &p_shader->spatial.uses_custom_texture;
 			shaders.actions_scene.usage_flag_pointers["SLN_TEXTURE"] = &p_shader->spatial.uses_sln_texture;
 			shaders.actions_scene.usage_flag_pointers["DISCARD"] = &p_shader->spatial.uses_discard;
@@ -11227,6 +11228,13 @@ void RasterizerStorageGLES3::_render_target_allocate(RenderTarget *rt) {
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+#ifndef JAVASCRIPT_ENABLED
+			GLint const matid_swizzle[] = { GL_RED, GL_RED, GL_RED, GL_ONE };
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, matid_swizzle[0]);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, matid_swizzle[1]);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, matid_swizzle[2]);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, matid_swizzle[3]);
+#endif
 
 			Texture *m_tex = texture_owner.get(rt->buffers.material_id_texture);
 			m_tex->format = Image::FORMAT_RF; m_tex->gl_format_cache = GL_RED;
@@ -11245,15 +11253,15 @@ void RasterizerStorageGLES3::_render_target_allocate(RenderTarget *rt) {
 			GLuint sln_tex;
 			glGenTextures(1, &sln_tex);
 			glBindTexture(GL_TEXTURE_2D, sln_tex);
-			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, rt->width, rt->height, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, rt->width, rt->height, 0, GL_RGBA, GL_FLOAT, NULL);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 			Texture *s_tex = texture_owner.get(rt->buffers.sln_texture);
-			s_tex->format = Image::FORMAT_RGBAH; s_tex->gl_format_cache = GL_RGBA;
-			s_tex->gl_type_cache = GL_HALF_FLOAT; s_tex->gl_internal_format_cache = GL_RGBA32F;
+			s_tex->format = Image::FORMAT_RGBAF; s_tex->gl_format_cache = GL_RGBA;
+			s_tex->gl_type_cache = GL_FLOAT; s_tex->gl_internal_format_cache = GL_RGBA32F;
 			s_tex->tex_id = sln_tex; s_tex->width = rt->width; s_tex->alloc_width = rt->width;
 			s_tex->height = rt->height; s_tex->alloc_height = rt->height; s_tex->active = true;
 			texture_set_flags(rt->buffers.sln_texture, s_tex->flags);
@@ -11546,6 +11554,12 @@ RID RasterizerStorageGLES3::render_target_get_texture(RID p_render_target, VS::V
 			return rt->buffers.normal_texture;
 		case VS::VIEWPORT_TEXTURE_BUFFER_SUBSURFACE:
 			return rt->buffers.sss_texture;
+		case VS::VIEWPORT_TEXTURE_BUFFER_CUSTOM:
+			return rt->buffers.custom_texture;
+		case VS::VIEWPORT_TEXTURE_BUFFER_MATERIAL_ID:
+			return rt->buffers.material_id_texture;
+		case VS::VIEWPORT_TEXTURE_BUFFER_SLN:
+			return rt->buffers.sln_texture;
 	}
 
 	return RID();
