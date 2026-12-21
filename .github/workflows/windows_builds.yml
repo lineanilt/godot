@@ -77,6 +77,24 @@ jobs:
           # Clean up
           rm -rf temp_bcl bcl-desktop-win32.zip windows-x86_64.zip
 
+      - name: Cache Python 3.12 Win64
+        id: cache-python-win64
+        uses: actions/cache@v4
+        with:
+          path: python_win64
+          key: python-win64-3.12.10
+
+      - name: Download Python 3.12 Win64
+        if: steps.cache-python-win64.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          wget -q "https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg" -O python312.zip
+          mkdir -p python_win64_tmp python_win64
+          unzip -q python312.zip -d python_win64_tmp
+          mv python_win64_tmp/tools/* python_win64/
+          cp python_win64/libs/python312.lib python_win64/libs/libpython312.dll.a
+          rm -rf python_win64_tmp python312.zip
+
       - name: Install Dependencies & Setup
         shell: bash
         run: |
@@ -176,7 +194,7 @@ jobs:
         env:
           FFMPEG_DIR: ${{ github.workspace }}/ffmpeg_win64
         with:
-          sconsflags: ${{ env.SCONSFLAGS }} ${{ matrix.sconsflags }} mono_glue=yes mono_prefix=${{ github.workspace }}/mono_win64/desktop-windows-x86_64-release mono_static=yes copy_mono_root=yes
+          sconsflags: ${{ env.SCONSFLAGS }} ${{ matrix.sconsflags }} mono_glue=yes mono_prefix=${{ github.workspace }}/mono_win64/desktop-windows-x86_64-release mono_static=yes copy_mono_root=yes python_dir=${{ github.workspace }}/python_win64
           platform: windows
           target: ${{ matrix.target }}
           tools: ${{ matrix.tools }}
@@ -203,6 +221,14 @@ jobs:
 
           # Bundle libass and its runtime DLL dependencies
           cp "${{ github.workspace }}/libass_win64/bin"/*.dll bin/
+
+          # Bundle Python 3.12 runtime & stdlib
+          cp "${{ github.workspace }}/python_win64"/python312.dll bin/
+          cp "${{ github.workspace }}/python_win64"/python3.dll bin/
+          cp "${{ github.workspace }}/python_win64"/vcruntime140*.dll bin/ || true
+          cp -r "${{ github.workspace }}/python_win64/DLLs" bin/
+          (cd "${{ github.workspace }}/python_win64/Lib" && zip -qr "${{ github.workspace }}/bin/python312.zip" . \
+            -x "site-packages/*" "test/*" "tkinter/*" "idlelib/*" "ensurepip/*" "lib2to3/*" "turtledemo/*" "unittest/*" "*/__pycache__/*")
 
       - name: Upload artifact
         uses: ./.github/actions/upload-artifact

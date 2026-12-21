@@ -31,7 +31,11 @@ jobs:
           sudo apt-get install --no-install-recommends -y build-essential pkg-config libx11-dev \
               libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
               libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
-              libspeechd-dev speech-dispatcher xz-utils libass-dev
+              libspeechd-dev speech-dispatcher xz-utils libass-dev software-properties-common
+
+          sudo add-apt-repository -y ppa:deadsnakes/ppa
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y python3.12 python3.12-dev
 
       - name: Download LGPL FFmpeg (Linux x64) & stage libass
         run: |
@@ -142,11 +146,16 @@ jobs:
           mkdir -p dist
           cd artifacts
 
-          # Loop through each artifact folder (windows-editor, linux-editor-mono, etc.)
+          # Pass pre-packed archives (.tar.xz / .zip) straight through; zip raw folders (Windows)
           for dir in */; do
             dir_name="${dir%/}"
-            echo "Zipping $dir_name..."
-            (cd "$dir_name" && zip -r "../../dist/godot-$dir_name.zip" ./*)
+            if compgen -G "$dir_name/*.tar.xz" > /dev/null || compgen -G "$dir_name/*.zip" > /dev/null; then
+              echo "Copying pre-packed archive from $dir_name..."
+              cp "$dir_name"/*.tar.xz "$dir_name"/*.zip "../dist/" 2>/dev/null || true
+            else
+              echo "Zipping $dir_name..."
+              (cd "$dir_name" && zip -ry -9 "../../dist/godot-$dir_name.zip" ./*)
+            fi
           done
 
       - name: Delete old release & tag
@@ -159,7 +168,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: dist/*
           tag_name: "latest"
           target_commitish: ${{ github.sha }}
           name: "Latest GHA Build"

@@ -52,7 +52,11 @@ jobs:
           sudo apt-get install --no-install-recommends -y build-essential pkg-config libx11-dev \
               libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev \
               libpulse-dev libdbus-1-dev libudev-dev libxi-dev libxrandr-dev yasm xvfb wget unzip \
-              libspeechd-dev speech-dispatcher xz-utils libass-dev
+              libspeechd-dev speech-dispatcher xz-utils libass-dev software-properties-common patchelf
+
+          sudo add-apt-repository -y ppa:deadsnakes/ppa
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y python3.12 python3.12-dev
 
       - name: Download LGPL FFmpeg (Linux x64) & stage libass
         run: |
@@ -145,12 +149,24 @@ jobs:
         run: |
           strip bin/godot.*
           chmod +x bin/godot.*
-          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libav*.so* bin/
-          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libsw*.so* bin/
-          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libass.so* bin/
+          mkdir -p bin/lib
+          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libav*.so* bin/lib/
+          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libsw*.so* bin/lib/
+          cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libass.so* bin/lib/
+          cp -d /usr/lib/x86_64-linux-gnu/libpython3.12.so* bin/lib/
+
+          patchelf --set-rpath '$ORIGIN/lib' bin/godot.*
+          for f in bin/lib/*.so*; do
+            [ -f "$f" ] && [ ! -L "$f" ] && patchelf --set-rpath '$ORIGIN' "$f" || true
+          done
+
+          mkdir -p dist
+          XZ_OPT="-T0" tar -C bin -cJf "dist/godot-${{ matrix.cache-name }}.tar.xz" .
+          ls -lh dist/
 
       - name: Upload artifact
-        uses: ./.github/actions/upload-artifact
+        uses: actions/upload-artifact@v4
         if: ${{ matrix.artifact }}
         with:
           name: ${{ matrix.cache-name }}
+          path: dist/godot-${{ matrix.cache-name }}.tar.xz
