@@ -8,7 +8,9 @@
 #include "core/engine.h"
 #include "core/global_constants.h"
 #include "core/io/resource_loader.h"
+#include "core/os/dir_access.h"
 #include "core/os/file_access.h"
+#include "core/os/os.h"
 #include "scene/main/node.h"
 
 PythonLanguage *PythonLanguage::singleton = nullptr;
@@ -37,9 +39,77 @@ void PythonLanguage::init() {
 		return;
 	}
 
-	Py_InitializeEx(0);
-	if (!Py_IsInitialized()) {
-		ERR_PRINT("PythonLanguage::init(): Py_InitializeEx failed");
+	PyPreConfig preconfig;
+	PyPreConfig_InitPythonConfig(&preconfig);
+	preconfig.use_environment = 1;
+	PyStatus pre_status = Py_PreInitialize(&preconfig);
+	if (PyStatus_Exception(pre_status)) {
+		String msg = pre_status.err_msg ? String::utf8(pre_status.err_msg) : String("Unknown pre-init error");
+		ERR_PRINT("PythonLanguage::init(): Py_PreInitialize failed: " + msg);
+		return;
+	}
+
+	PyConfig config;
+	PyConfig_InitPythonConfig(&config);
+	config.install_signal_handlers = 0;
+	config.parse_argv = 0;
+	config.write_bytecode = 0;
+
+	auto append_path = [&](const String &p_path) {
+		CharString utf8 = p_path.utf8();
+		wchar_t *wpath = Py_DecodeLocale(utf8.get_data(), nullptr);
+		if (wpath) {
+			PyWideStringList_Append(&config.module_search_paths, wpath);
+			PyMem_RawFree(wpath);
+		}
+	};
+
+	auto set_home = [&](const String &p_home) {
+		CharString utf8 = p_home.utf8();
+		PyConfig_SetBytesString(&config, &config.home, utf8.get_data());
+	};
+
+	String exec_dir = OS::get_singleton()->get_executable_path().get_base_dir();
+	String zip_linux = exec_dir.plus_file("lib/python312.zip");
+	String dynload_linux = exec_dir.plus_file("lib/python3.12/lib-dynload");
+	String zip_win = exec_dir.plus_file("python312.zip");
+	String dlls_win = exec_dir.plus_file("DLLs");
+
+	if (FileAccess::exists(zip_linux) || DirAccess::exists(dynload_linux)) {
+		config.module_search_paths_set = 1;
+		config.use_environment = 0;
+		set_home(exec_dir.plus_file("lib"));
+		if (FileAccess::exists(zip_linux)) {
+			append_path(zip_linux);
+		}
+		if (DirAccess::exists(dynload_linux)) {
+			append_path(dynload_linux);
+		}
+		if (DirAccess::exists("/usr/lib/python3.12")) {
+			append_path("/usr/lib/python3.12");
+		}
+	} else if (FileAccess::exists(zip_win) || DirAccess::exists(dlls_win)) {
+		config.module_search_paths_set = 1;
+		config.use_environment = 0;
+		set_home(exec_dir);
+		if (FileAccess::exists(zip_win)) {
+			append_path(zip_win);
+		}
+		if (DirAccess::exists(dlls_win)) {
+			append_path(dlls_win);
+		}
+	}
+
+	const char *argv_buf[] = { "godot" };
+	PyConfig_SetBytesString(&config, &config.program_name, argv_buf[0]);
+	PyConfig_SetBytesArgv(&config, 1, const_cast<char **>(argv_buf));
+
+	PyStatus status = Py_InitializeFromConfig(&config);
+	PyConfig_Clear(&config);
+
+	if (PyStatus_Exception(status) || !Py_IsInitialized()) {
+		String msg = status.err_msg ? String::utf8(status.err_msg) : String("Unknown init error");
+		ERR_PRINT("PythonLanguage::init(): Py_InitializeFromConfig failed: " + msg);
 		return;
 	}
 
