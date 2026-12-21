@@ -146,12 +146,16 @@ jobs:
           mkdir -p dist
           cd artifacts
 
-          # Pass pre-packed archives (.tar.xz / .zip) straight through; zip raw folders (Windows)
+          # Pass pre-packed godot-*.tar.xz straight through; skip glue; zip everything else (Windows)
           for dir in */; do
             dir_name="${dir%/}"
-            if compgen -G "$dir_name/*.tar.xz" > /dev/null || compgen -G "$dir_name/*.zip" > /dev/null; then
+            if [ "$dir_name" = "godot-mono-glue" ]; then
+              echo "Skipping internal artifact $dir_name..."
+              continue
+            fi
+            if compgen -G "$dir_name/godot-*.tar.xz" > /dev/null; then
               echo "Copying pre-packed archive from $dir_name..."
-              cp "$dir_name"/*.tar.xz "$dir_name"/*.zip "../dist/" 2>/dev/null || true
+              cp "$dir_name"/godot-*.tar.xz "../dist/"
             else
               echo "Zipping $dir_name..."
               (cd "$dir_name" && zip -ry -9 "../../dist/godot-$dir_name.zip" ./*)
