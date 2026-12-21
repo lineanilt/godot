@@ -154,6 +154,25 @@ jobs:
           cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libsw*.so* bin/lib/
           cp -d "${{ github.workspace }}/ffmpeg_linux64/lib"/libass.so* bin/lib/
           cp -d /usr/lib/x86_64-linux-gnu/libpython3.12.so* bin/lib/
+          mkdir -p bin/lib/python3.12
+          cp -r /usr/lib/python3.12/lib-dynload bin/lib/python3.12/
+          python3.12 - <<'EOF'
+          import os, zipfile
+          src = "/usr/lib/python3.12"
+          dst = os.path.join(os.environ["GITHUB_WORKSPACE"], "bin", "lib", "python312.zip")
+          skip_dirs = {
+              "lib-dynload", "site-packages", "dist-packages", "test", "tkinter",
+              "idlelib", "ensurepip", "lib2to3", "turtledemo", "unittest", "__pycache__",
+          }
+          with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:
+              for root, dirs, files in os.walk(src):
+                  dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith("config-")]
+                  for f in files:
+                      if f.endswith((".pyc", ".pyo")):
+                          continue
+                      full = os.path.join(root, f)
+                      zf.write(full, os.path.relpath(full, src))
+          EOF
 
           patchelf --set-rpath '$ORIGIN/lib' bin/godot.*
           for f in bin/lib/*.so*; do
